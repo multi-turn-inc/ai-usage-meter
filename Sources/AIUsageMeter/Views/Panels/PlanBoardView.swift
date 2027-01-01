@@ -138,7 +138,7 @@ private struct CurrentBlock: View {
 
     @ViewBuilder
     private var verdict: some View {
-        if let advice, advice.reason != .noData {
+        if row.isLive, let advice, advice.reason != .noData {
             if advice.useNow == row.id {
                 keep(advice)
             } else if let pickRow {
@@ -322,13 +322,12 @@ private struct PlanRowView: View {
 
     private var login: ServiceViewModel { row.login }
     private var brand: Color { row.service.brandColor }
-    private var isRateLimited: Bool { login.lastError.map(WindowText.isRateLimit) ?? false }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 8) {
                 Circle()
-                    .fill(login.isAuthError && !isRateLimited ? ThemeManager.shared.current.statusDanger : brand)
+                    .fill(login.isAuthError ? ThemeManager.shared.current.statusDanger : brand)
                     .frame(width: 8, height: 8)
 
                 PlanHeading(row: row, notes: notes)
@@ -472,23 +471,26 @@ private struct WindowsView: View {
 
     private var login: ServiceViewModel { row.login }
     private var brand: Color { row.service.brandColor }
-    private var isRateLimited: Bool { login.lastError.map(WindowText.isRateLimit) ?? false }
 
     var body: some View {
-        if isRateLimited, let error = login.lastError {
-            // A throttled provider isn't a broken account: say when it lifts.
-            HStack(spacing: 8) {
-                Image(systemName: "clock.badge")
-                    .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
-                Text(WindowText.stripped(error, account: login.account))
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                Spacer()
+        if let failure = login.failure {
+            if login.isAuthError {
+                AuthErrorView(service: login, onRefresh: onRefresh, onGrantAccess: onGrantAccess)
+            } else {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label(failure.message, systemImage: "clock.badge")
+                        .font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
+                    if login.hasLoaded {
+                        let stamp = (login.usage.localObservationAt ?? login.usage.lastUpdated)
+                            .formatted(date: .abbreviated, time: .shortened)
+                        let known = login.usage.windows.map {
+                            WindowText.label($0) + " " + String(Int(max(0, 100 - $0.percent).rounded())) + "%"
+                        }.joined(separator: " · ")
+                        Text([L.lastKnown + " " + stamp, known].filter { !$0.isEmpty }.joined(separator: " · "))
+                            .font(.system(size: 11)).fixedSize(horizontal: false, vertical: true)
+                    }
+                }.foregroundStyle(.secondary)
             }
-        } else if login.isAuthError {
-            AuthErrorView(service: login, onRefresh: onRefresh, onGrantAccess: onGrantAccess)
         } else if !login.hasLoaded {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
@@ -497,15 +499,66 @@ private struct WindowsView: View {
                     .foregroundStyle(.secondary)
                 Spacer()
             }
+        } else if login.usage.limitReached && login.usage.windows.isEmpty {
+            Text(L.out).font(.system(size: 12, weight: .medium))
         } else {
-            HStack(spacing: 14) {
-                ForEach(Array(login.usage.windows.enumerated()), id: \.element.id) { index, window in
-                    UsageBar(
-                        label: WindowText.label(window),
-                        percentage: WindowText.remaining(window, now: now),
-                        resetText: WindowText.reset(window, now: now),
-                        color: WindowText.color(window, now: now, brand: brand, primary: index == 0)
-                    )
+            if let observed = login.usage.localObservationAt {
+                Text("CLI · " + L.lastKnown + " " + observed.formatted(date: .abbreviated, time: .shortened))
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            if row.service == .claude {
+                ClaudeQuotaStrip(windows: login.usage.windows, now: now)
+            } else {
+                HStack(spacing: 14) {
+                    ForEach(Array(login.usage.windows.enumerated()), id: \.offset) { index, window in
+                        UsageBar(
+                            label: WindowText.label(window),
+                            percentage: WindowText.remaining(window, now: now),
+                            resetText: WindowText.reset(window, now: now),
+                            color: WindowText.color(window, now: now, brand: brand, primary: index == 0)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Render only reported limits. Keep a real 5h (including zero usage) first,
+/// followed by the weekly limit and any model-specific limits.
+struct ClaudeQuotaStrip: View {
+    let windows: [UsageWindow]
+    let now: Date
+
+    var slots: [UsageWindow] {
+        let extras = windows.filter {
+            !($0.role == .session && $0.windowSeconds == 18_000) &&
+            !($0.role == .weekly && $0.windowSeconds == 604_800)
+        }
+        return [windows.fiveHour, windows.sevenDay].compactMap { $0 } + extras
+    }
+
+    var body: some View {
+        let cells = slots
+        let columns = cells.count == 3 ? 3 : 2
+        let compact = columns == 3
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(Array(stride(from: 0, to: cells.count, by: columns)), id: \.self) { start in
+                HStack(alignment: .top, spacing: compact ? 10 : 14) {
+                    ForEach(start..<min(start + columns, cells.count), id: \.self) { index in
+                        let window = cells[index]
+                        UsageBar(
+                            label: WindowText.label(window),
+                            percentage: WindowText.remaining(window, now: now),
+                            resetText: WindowText.reset(window, now: now),
+                            color: WindowText.color(window, now: now, brand: ServiceType.claude.brandColor,
+                                                    primary: index == 0),
+                            compact: compact
+                        )
+                        .id(window.id)
+                        .frame(minWidth: 0, maxWidth: .infinity)
+                        .help(WindowText.label(window))
+                    }
                 }
             }
         }
@@ -579,6 +632,17 @@ private struct RowMenu: View {
                 AccountRegistry.shared.togglePinned(account)
                 appState.menuBarNeedsRedraw += 1
             }
+        }
+        // A quota cooldown can overlap an expired CLI session. Let the user
+        // reconnect deliberately without making another usage request early.
+        if row.service == .claude, let account = row.login.account, account.isDefault,
+           case .throttled = row.login.failure {
+            Button("Claude Code · " + L.signIn) {
+                CLILoginLauncher.shared.login(service: .claude, account: account) {
+                    appState.reloadAccounts(interactive: false)
+                }
+            }
+            .disabled(CLILoginLauncher.shared.isRunning(account.id))
         }
         Button(L.copyLaunchCommand) {
             LaunchCommand.copy(for: row)
@@ -708,19 +772,6 @@ private enum WindowText {
         return brand.opacity(primary ? 1.0 : 0.5)
     }
 
-    static func isRateLimit(_ error: String) -> Bool {
-        error.lowercased().contains("rate limit")
-    }
-
-    /// The error without the account label the row already shows, and without
-    /// the internal marker used to recognise throttling.
-    static func stripped(_ error: String, account: ProviderAccount?) -> String {
-        var message = error.replacingOccurrences(of: " (rate limit)", with: "")
-        if let label = account?.label, message.hasPrefix("\(label): ") {
-            message = String(message.dropFirst(label.count + 2))
-        }
-        return message
-    }
 }
 
 /// The command that starts a session on a plan: the bare CLI for the login it

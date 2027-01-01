@@ -69,6 +69,10 @@ struct MainPanel: View {
                 if appState.isRefreshing {
                     PulsingLoadingIndicator()
                         .transition(.opacity.combined(with: .scale(scale: 0.8)))
+                } else if appState.planRows.contains(where: { !$0.isLive }) {
+                    Text(appState.planRows.contains(where: { $0.isLive }) ? L.partialRefresh : L.quotaUnavailable)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
                 } else if let lastRefresh = appState.lastRefreshDate {
                     Text(formatLastUpdate(lastRefresh))
                         .font(.system(size: 11))

@@ -27,7 +27,7 @@ brew install --cask multi-turn-inc/tap/token-burn
 
 Or download the [latest DMG](https://github.com/multi-turn-inc/ai-usage-meter/releases/latest) and drag **Token Burn** into Applications. Open the app and click the meter. No separate API key is needed.
 
-Both options install the latest release. The screenshots and meter guide below preview an [unreleased update](https://github.com/multi-turn-inc/ai-usage-meter/tree/fb68d64be0682030a57eb10bcf400237b36a161d). Hover percentages and striped meters aren't in v4.5.1.
+Both options install the latest release. The meter guide below describes Token Burn 4.6.0.
 
 ## Read the meter
 
@@ -69,7 +69,7 @@ Click **Copy command**, then paste and run it in your terminal to start a new se
 <summary><strong>Local data and refresh settings</strong></summary>
 
 - Claude Code: Keychain or `~/.claude/.credentials.json` for the default login, and `~/.claude/projects/` for token counts.
-- Codex: `auth.json`, `sessions/` and `archived_sessions/` under `CODEX_HOME` (normally `~/.codex/`).
+- Codex: `auth.json`, `sessions/` and `archived_sessions/` under `CODEX_HOME` (normally `~/.codex/`). The default login's local totals aren't applied to other workspaces.
 - History: when saving, Token Burn keeps the latest quota sample per login per minute for the last seven days in `~/Library/Application Support/AIUsageMeter/usage_history.json`.
 - Settings: refresh every 1, 5, 15 or 30 minutes, launch at login, or choose from ten languages.
 
@@ -87,6 +87,7 @@ swift test
 The regression scripts use sample data, not live account credentials:
 
 ```sh
+./scripts/verify-live-quota.sh
 ./scripts/verify-menu-bar.sh
 ./scripts/verify-token-accounting.sh
 ```

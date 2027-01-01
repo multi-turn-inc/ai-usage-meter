@@ -12,6 +12,8 @@ public struct CodexUsageEvent {
 }
 
 public struct CodexRateLimitInfo {
+    /// Timestamp of the token_count line, never the file mtime or scan time.
+    public var observedAt: Date?
     public var primaryUsedPercent: Double?
     public var secondaryUsedPercent: Double?
     public var primaryWindowMinutes: Int?
@@ -19,6 +21,21 @@ public struct CodexRateLimitInfo {
     public var primaryResetTime: Date?
     public var secondaryResetTime: Date?
     public var planType: String?
+
+    /// An expired observation cannot tell us the usage of the next window.
+    public func activeWindows(at now: Date) -> [(percent: Double, seconds: TimeInterval, resetsAt: Date)] {
+        guard let observedAt, observedAt <= now else { return [] }
+        let windows = [(primaryUsedPercent, primaryWindowMinutes, primaryResetTime),
+                       (secondaryUsedPercent, secondaryWindowMinutes, secondaryResetTime)]
+        return windows.compactMap { percent, minutes, reset in
+            guard let percent, percent.isFinite, percent >= 0,
+                  let minutes, minutes > 0, minutes < Int.max / 60,
+                  let reset, reset > now else { return nil }
+            let seconds = TimeInterval(minutes * 60)
+            guard reset.timeIntervalSince(observedAt) <= seconds + 1 else { return nil }
+            return (percent, seconds, reset)
+        }
+    }
 }
 
 /// Parses Codex CLI session rollout files (~/.codex/sessions and ~/.codex/archived_sessions)
@@ -55,7 +72,7 @@ public final class CodexSessionParser: @unchecked Sendable {
         let rateLimits: CodexRateLimitInfo?
     }
 
-    private let codexHome: String
+    public let codexHome: String
     /// Guards `cache`, `parsing` and `lastStamp`. Never held during a scan.
     private let condition = NSCondition()
     private var cache: (result: Result, at: Date)?
@@ -110,7 +127,8 @@ public final class CodexSessionParser: @unchecked Sendable {
     public func parse(since: Date) -> Result {
         let full = cachedFullParse()
         let events = full.events.filter { $0.timestamp >= since }
-        return Result(events: events, rateLimits: full.rateLimits, sessionCount: full.sessionCount)
+        let limits = (full.rateLimits.observedAt ?? .distantPast) >= since ? full.rateLimits : CodexRateLimitInfo()
+        return Result(events: events, rateLimits: limits, sessionCount: full.sessionCount)
     }
 
     private func cachedFullParse() -> Result {
@@ -214,7 +232,10 @@ public final class CodexSessionParser: @unchecked Sendable {
             }
             freshCache[path] = entry
 
-            if let rl = entry.rateLimits { result.rateLimits = rl }  // newest file wins (mtime order)
+            if let rl = entry.rateLimits, let observedAt = rl.observedAt,
+               observedAt >= since, observedAt >= (result.rateLimits.observedAt ?? .distantPast) {
+                result.rateLimits = rl
+            }
             for event in entry.events {
                 // Preserve deduplication for archived/forked copies. Identity-aware
                 // session metadata is not available on all rollout lines yet, so retain
@@ -233,8 +254,7 @@ public final class CodexSessionParser: @unchecked Sendable {
     /// trees and filtering on file mtime — not by directory date, since a resumed
     /// session appends to a file under an old date. Archived copies of a file already
     /// seen under sessions/ are skipped (same rollout filename).
-    /// Returned sorted by modification date ascending so the newest file's
-    /// rate_limits win.
+    /// File mtime is not the observation time: an older rollout may have been copied or resumed.
     private func sessionFiles(since: Date) -> [URL] {
         let fm = FileManager.default
         var collected: [(url: URL, modDate: Date)] = []
@@ -273,6 +293,7 @@ public final class CodexSessionParser: @unchecked Sendable {
     private func parseFile(at url: URL, since: Date) -> (events: [CodexUsageEvent], rateLimits: CodexRateLimitInfo?) {
         // Cheap header probe so non-subagent files don't pay the deferral cost.
         let mayReplay = fileHeaderContainsThreadSpawn(at: url)
+        let now = Date()
 
         var events: [CodexUsageEvent] = []
         var rateLimits: CodexRateLimitInfo?
@@ -301,12 +322,27 @@ public final class CodexSessionParser: @unchecked Sendable {
                   payload["type"] as? String == "token_count",
                   let tsString = obj["timestamp"] as? String else { return }
 
-            var rl = rateLimits ?? CodexRateLimitInfo()
-            if captureRateLimits(from: payload, into: &rl) { rateLimits = rl }
-
             let info = payload["info"] as? [String: Any]
             let total = self.usageTuple(info?["total_token_usage"] as? [String: Any])
             let lastUsage = self.usageTuple(info?["last_token_usage"] as? [String: Any])
+
+            // Replayed parent history in a thread_spawn subagent file: skip the
+            // events, but keep the running total so later deltas stay correct.
+            if skipReplay, let replaySecond {
+                if tsString.hasPrefix(replaySecond) {
+                    if let total { previousTotals = total }
+                    return
+                }
+                skipReplay = false
+            }
+
+            let timestamp = self.parseISO8601(tsString)
+            if let timestamp, timestamp >= since, timestamp <= now,
+               timestamp >= (rateLimits?.observedAt ?? .distantPast),
+               let limits = payload["rate_limits"] as? [String: Any],
+               (limits["limit_id"] as? String ?? "codex") == "codex" {
+                rateLimits = self.rateLimitSnapshot(limits, observedAt: timestamp)
+            }
 
             // Codex can append an unchanged cumulative snapshot again at a later
             // timestamp while only refreshing rate limits. It must not become a second
@@ -318,16 +354,6 @@ public final class CodexSessionParser: @unchecked Sendable {
                lastUsage.input != 0 || lastUsage.cached != 0 || lastUsage.output != 0 || lastUsage.reasoning != 0 {
                 previousTotals = total
                 return
-            }
-
-            // Replayed parent history in a thread_spawn subagent file: skip the
-            // events, but keep the running total so later deltas stay correct.
-            if skipReplay, let replaySecond {
-                if tsString.hasPrefix(replaySecond) {
-                    if let total { previousTotals = total }
-                    return
-                }
-                skipReplay = false
             }
 
             let delta: (input: Int64, cached: Int64, output: Int64, reasoning: Int64, total: Int64)?
@@ -352,7 +378,7 @@ public final class CodexSessionParser: @unchecked Sendable {
                 return
             }
 
-            guard let timestamp = self.parseISO8601(tsString), timestamp >= since else { return }
+            guard let timestamp, timestamp >= since else { return }
 
             events.append(CodexUsageEvent(
                 timestamp: timestamp,
@@ -519,23 +545,22 @@ public final class CodexSessionParser: @unchecked Sendable {
         )
     }
 
-    /// Returns true if any rate-limit field was present (so the caller only overwrites
-    /// when the line actually carried rate_limits).
-    private func captureRateLimits(from payload: [String: Any], into rateLimits: inout CodexRateLimitInfo) -> Bool {
-        guard let limits = payload["rate_limits"] as? [String: Any] else { return false }
+    /// A block is one observation, not a patch: null or missing fields clear old values.
+    private func rateLimitSnapshot(_ limits: [String: Any], observedAt: Date) -> CodexRateLimitInfo {
+        var rateLimits = CodexRateLimitInfo(observedAt: observedAt)
 
         if let primary = limits["primary"] as? [String: Any] {
             if let percent = double(primary["used_percent"]) { rateLimits.primaryUsedPercent = percent }
-            if let minutes = double(primary["window_minutes"]) { rateLimits.primaryWindowMinutes = Int(minutes) }
+            if let minutes = double(primary["window_minutes"]) { rateLimits.primaryWindowMinutes = Int(exactly: minutes) }
             if let resets = double(primary["resets_at"]) { rateLimits.primaryResetTime = Date(timeIntervalSince1970: resets) }
         }
         if let secondary = limits["secondary"] as? [String: Any] {
             if let percent = double(secondary["used_percent"]) { rateLimits.secondaryUsedPercent = percent }
-            if let minutes = double(secondary["window_minutes"]) { rateLimits.secondaryWindowMinutes = Int(minutes) }
+            if let minutes = double(secondary["window_minutes"]) { rateLimits.secondaryWindowMinutes = Int(exactly: minutes) }
             if let resets = double(secondary["resets_at"]) { rateLimits.secondaryResetTime = Date(timeIntervalSince1970: resets) }
         }
         if let plan = limits["plan_type"] as? String { rateLimits.planType = plan }
-        return true
+        return rateLimits
     }
 
     private func int64(_ value: Any?) -> Int64 {

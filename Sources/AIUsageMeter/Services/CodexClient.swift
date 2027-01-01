@@ -33,10 +33,10 @@ class CodexClient: BaseAPIClient, AIServiceAPI {
         // Local rollouts are written by whichever login ~/.codex holds. They say
         // nothing about any other workspace — reading them for one showed the
         // default workspace's numbers under another workspace's name.
-        let readsLocalLogs = account == nil || account?.isDefault == true
-        var sessionStats = try await analyzeLocalSessions()
-        if !readsLocalLogs { sessionStats.dropRateLimits() }
+        let readsLocalLogs = (account == nil || account?.isDefault == true)
+            && codexHome == CodexSessionParser.shared.codexHome
 
+        let fetchStartedAt = Date()
         var authRoot = loadAuthJSON()
         var snapshot: CodexUsageSnapshot?
         do {
@@ -47,9 +47,9 @@ class CodexClient: BaseAPIClient, AIServiceAPI {
             if let account, account.isSelfManaged, case .file(let path) = account.source,
                let renewed = try? await CodexTokenRefresher.renew(authFile: URL(fileURLWithPath: path)) {
                 authRoot = renewed
-                snapshot = try? await fetchRemoteUsage(authRoot: renewed)
+                snapshot = try await fetchRemoteUsage(authRoot: renewed)
             }
-            if snapshot == nil, !readsLocalLogs {
+            if snapshot == nil {
                 throw APIError.httpError(
                     statusCode: 401,
                     message: account?.isSelfManaged == true
@@ -57,41 +57,81 @@ class CodexClient: BaseAPIClient, AIServiceAPI {
                         : "\(account?.label ?? "Codex"): 토큰이 만료됨 — 해당 계정을 한 번 사용하면 자동 복구됩니다"
                 )
             }
+        } catch APIError.rateLimitExceeded(let date) {
+            throw APIError.rateLimitExceeded(resetDate: date)
+        } catch APIError.httpError(403, _) {
+            throw APIError.httpError(statusCode: 403, message: nil)
         } catch {
             // The CLI's own login can fall back on what its rollouts recorded;
             // any other login has nothing else to go on.
             if !readsLocalLogs { throw error }
         }
 
-        if let snapshot {
-            applyRemoteRateLimits(RemoteRateLimitSnapshot(snapshot), to: &sessionStats, now: Date())
-        }
-
         let identity = authRoot.flatMap(CodexTokenIdentity.from(authJSON:))
+        let periodStart = Date().addingTimeInterval(-86_400)
+        // The quota response is ready. Never hold it behind a cold scan of GBs
+        // of local rollouts: only an offline fallback needs them synchronously.
+        // AppState fills the default login's token totals after its background scan.
+        let sessions = snapshot == nil && readsLocalLogs
+            ? CodexSessionParser.shared.parse(since: periodStart) : nil
+        let now = Date()
+        let windows: [UsageWindow]
+        let planType: String?
+        let localObservationAt: Date?
+        if let snapshot {
+            // A remote response is authoritative, including absent windows and reset dates.
+            windows = Self.windows(from: snapshot)
+            planType = snapshot.planType
+            localObservationAt = nil
+        } else {
+            // Rollouts can survive a login change. Without a current login boundary,
+            // or if the last observation predates it, we cannot attribute the data.
+            guard let limits = sessions?.rateLimits, let observedAt = limits.observedAt,
+                  let auth = authRoot.flatMap(codexAuthInfo(from:)),
+                  let loginAt = (try? FileManager.default.attributesOfItem(atPath: "\(codexHome)/auth.json")[.modificationDate]) as? Date,
+                  loginAt <= fetchStartedAt, observedAt >= loginAt else { throw APIError.invalidResponse }
+            if let userID = account?.personKey, userID != identity?.userId {
+                throw APIError.invalidResponse
+            }
+            if let workspaceID = account?.chatGPTAccountId,
+               workspaceID != (auth.chatGPTAccountId ?? identity?.workspaceId) {
+                throw APIError.invalidResponse
+            }
+            windows = limits.activeWindows(at: now).map {
+                Self.rateWindow(percent: $0.percent, seconds: $0.seconds, resetsAt: $0.resetsAt)
+            }
+            planType = limits.planType
+            localObservationAt = observedAt
+        }
+        guard !windows.isEmpty || snapshot?.limitReached == true else { throw APIError.invalidResponse }
+
+        let sessionStats = sessions.map { Self.tokenStats(from: $0.events) }
         var workspaces: [ChatGPTWorkspace] = []
-        if let userId = identity?.userId, let token = accessToken(in: authRoot) {
+        if snapshot != nil, let userId = identity?.userId, let token = accessToken(in: authRoot) {
             workspaces = await ChatGPTDirectoryCache.shared.workspaces(userId: userId, accessToken: token)
         }
         let workspace = workspaces.first { $0.id == identity?.workspaceId }
 
         var usage = UsageData(
-            tokensUsed: sessionStats.totalTokens,
-            tokensLimit: sessionStats.estimatedLimit,
-            inputTokens: sessionStats.inputTokens,
-            outputTokens: sessionStats.outputTokens,
-            periodStart: sessionStats.periodStart,
-            periodEnd: sessionStats.periodEnd,
-            resetDate: sessionStats.resetDate,
-            sevenDayResetDate: sessionStats.sevenDayResetDate,
-            currentCost: sessionStats.estimatedCost,
+            tokensUsed: sessionStats?.totalTokens ?? 0,
+            tokensLimit: 0, // No token quota is reported; message counts are not a limit.
+            inputTokens: sessionStats?.inputTokens,
+            outputTokens: sessionStats?.outputTokens,
+            periodStart: periodStart,
+            periodEnd: now,
+            resetDate: windows.fiveHour?.resetsAt,
+            sevenDayResetDate: windows.sevenDay?.resetsAt,
+            currentCost: sessionStats?.estimatedCost,
             projectedCost: nil,
             currency: "USD",
-            tier: sessionStats.tier,
-            lastUpdated: Date(),
-            fiveHourUsage: sessionStats.fiveHourUsagePercent,
-            sevenDayUsage: sessionStats.sevenDayUsagePercent,
-            windows: snapshot.map(Self.windows(from:)) ?? Self.windows(from: sessionStats)
+            tier: planType.map { "Codex \($0.capitalized)" } ?? "Codex",
+            lastUpdated: localObservationAt ?? now,
+            fiveHourUsage: windows.fiveHour?.percent,
+            sevenDayUsage: windows.sevenDay?.percent,
+            windows: windows
         )
+        usage.awaitsLocalStats = readsLocalLogs && snapshot != nil
+        usage.localObservationAt = localObservationAt
         usage.limitReached = snapshot?.limitReached ?? false
         usage.workspaces = workspaces
         usage.plan = PlanIdentity(
@@ -99,33 +139,27 @@ class CodexClient: BaseAPIClient, AIServiceAPI {
             personKey: identity?.userId ?? account?.personKey,
             email: identity?.email ?? account?.email,
             orgName: workspace?.displayName ?? account?.organizationName,
-            planName: PlanNames.chatGPT(planType: snapshot?.planType ?? identity?.planType)
+            planName: PlanNames.chatGPT(planType: planType ?? identity?.planType)
                 ?? workspace?.planName ?? account?.planName
         )
         return usage
     }
 
-    /// Windows as the backend reports them, each labelled by its real length.
-    ///
-    /// OpenAI changed this under us before: the primary window used to be five
-    /// hours and is now weekly, with no secondary at all. The credit allowance
-    /// is a separate limit and is shown as one — it can run out while most of
-    /// the rate limit is left.
-    private static func windows(from snapshot: CodexUsageSnapshot) -> [UsageWindow] {
-        var windows: [UsageWindow] = []
-        let rated = [(snapshot.primary, true), (snapshot.secondary, false)]
-        for case let (window?, isPrimary) in rated {
-            let seconds = window.windowSeconds
-            let role: UsageWindow.Role = seconds.map { $0 >= 86_400 ? .weekly : .session }
-                ?? (isPrimary && snapshot.secondary != nil ? .session : .weekly)
-            windows.append(UsageWindow(
-                label: seconds.map { UsageWindow.label(forSeconds: Int($0)) } ?? "—",
-                percent: window.usedPercent,
-                resetsAt: window.resetsAt,
-                isCritical: window.usedPercent >= 100,
-                role: role,
-                windowSeconds: seconds
-            ))
+    /// Slot order is not a duration: a primary can itself be the only weekly limit.
+    private static func rateWindow(percent: Double, seconds: TimeInterval?, resetsAt: Date?) -> UsageWindow {
+        UsageWindow(
+            label: seconds.flatMap { Int(exactly: $0) }.map(UsageWindow.label(forSeconds:)) ?? "?",
+            percent: percent,
+            resetsAt: resetsAt,
+            isCritical: percent >= 100,
+            role: (seconds ?? 0) >= 86_400 ? .weekly : .session,
+            windowSeconds: seconds
+        )
+    }
+
+    static func windows(from snapshot: CodexUsageSnapshot) -> [UsageWindow] {
+        var windows = [snapshot.primary, snapshot.secondary].compactMap { $0 }.map {
+            rateWindow(percent: $0.usedPercent, seconds: $0.windowSeconds, resetsAt: $0.resetsAt)
         }
         if let spend = snapshot.spend {
             windows.append(UsageWindow(
@@ -140,128 +174,19 @@ class CodexClient: BaseAPIClient, AIServiceAPI {
         return windows
     }
 
-    /// Windows recovered from local rollouts, when the backend couldn't be
-    /// reached. Labels come from the reported lengths; an unknown length is
-    /// labelled as unknown rather than asserting "5h" over a weekly number.
-    private static func windows(from stats: SessionStats) -> [UsageWindow] {
-        var windows: [UsageWindow] = []
-        if let percent = stats.fiveHourUsagePercent {
-            let minutes = stats.primaryWindowMinutes
-            windows.append(UsageWindow(
-                label: minutes.map { UsageWindow.label(forSeconds: $0 * 60) } ?? "—",
-                percent: percent,
-                resetsAt: stats.resetDate,
-                isCritical: percent >= 100,
-                role: (minutes ?? 0) >= 1440 ? .weekly : .session,
-                windowSeconds: minutes.map { Double($0 * 60) }
-            ))
-        }
-        if let percent = stats.sevenDayUsagePercent {
-            let minutes = stats.secondaryWindowMinutes
-            windows.append(UsageWindow(
-                label: minutes.map { UsageWindow.label(forSeconds: $0 * 60) } ?? "—",
-                percent: percent,
-                resetsAt: stats.sevenDayResetDate,
-                isCritical: percent >= 100,
-                role: .weekly,
-                windowSeconds: minutes.map { Double($0 * 60) }
-            ))
-        }
-        return windows
-    }
-
     // MARK: - Local Session Analysis
 
-    private struct SessionStats {
+    struct SessionStats: Sendable {
         var totalTokens: Int64 = 0
         var inputTokens: Int64 = 0
         var outputTokens: Int64 = 0
-        var messageCount: Int = 0
-        var sessionCount: Int = 0
-        var periodStart: Date
-        var periodEnd: Date
-        var resetDate: Date
-        var sevenDayResetDate: Date?
-        var estimatedLimit: Int64 = 225  // Default Plus limit (messages)
         var estimatedCost: Decimal = 0
-        var tier: String = "Codex"
-        var fiveHourUsagePercent: Double?
-        var sevenDayUsagePercent: Double?
-        /// Actual reported window lengths — the backend has changed these before,
-        /// so labels are derived from them rather than assumed.
-        var primaryWindowMinutes: Int?
-        var secondaryWindowMinutes: Int?
-
-        /// Forgets limits read from local rollouts, which belong to another login.
-        mutating func dropRateLimits() {
-            fiveHourUsagePercent = nil
-            sevenDayUsagePercent = nil
-            primaryWindowMinutes = nil
-            secondaryWindowMinutes = nil
-            tier = "Codex"
-        }
     }
 
-    private struct RemoteRateLimitSnapshot {
-        var primaryUsedPercent: Double?
-        var secondaryUsedPercent: Double?
-        var primaryWindowMinutes: Int?
-        var secondaryWindowMinutes: Int?
-        var primaryResetTime: Date?
-        var secondaryResetTime: Date?
-        var planType: String?
-
-        init(_ snapshot: CodexUsageSnapshot) {
-            primaryUsedPercent = snapshot.primary?.usedPercent
-            secondaryUsedPercent = snapshot.secondary?.usedPercent
-            primaryWindowMinutes = snapshot.primary?.windowSeconds.map { Int($0) / 60 }
-            secondaryWindowMinutes = snapshot.secondary?.windowSeconds.map { Int($0) / 60 }
-            primaryResetTime = snapshot.primary?.resetsAt
-            secondaryResetTime = snapshot.secondary?.resetsAt
-            planType = snapshot.planType
-        }
-    }
-
-    private func analyzeLocalSessions() async throws -> SessionStats {
-        let now = Date()
-        let calendar = Calendar.current
-
-        // 5-hour window for usage calculation
-        let fiveHoursAgo = calendar.date(byAdding: .hour, value: -5, to: now)!
-
-        // Next reset (rolling 5-hour window)
-        let nextReset = calendar.date(byAdding: .hour, value: 5, to: now)!
-
-        // 7-day rolling window reset
-        let sevenDayReset = calendar.date(byAdding: .day, value: 7, to: now)!
-
-        var stats = SessionStats(
-            periodStart: fiveHoursAgo,
-            periodEnd: now,
-            resetDate: nextReset,
-            sevenDayResetDate: sevenDayReset
-        )
-
-        // Find session files from the last 24 hours to get recent rate_limits
-        let sessionsPath = "\(codexHome)/sessions"
-        let fileManager = FileManager.default
-
-        guard fileManager.fileExists(atPath: sessionsPath) else {
-            stats.tier = "Codex (No sessions)"
-            return stats
-        }
-
-        // Per-turn deltas with replay/fork dedup (CodexSessionParser), so the 24h
-        // window only counts tokens actually used inside it — summing each file's
-        // session-cumulative total would leak usage from before the window.
-        let oneDayAgo = calendar.date(byAdding: .day, value: -1, to: now)!
-        let parsed = CodexSessionParser.shared.parse(since: oneDayAgo)
-
-        stats.sessionCount = parsed.sessionCount
-        stats.messageCount = parsed.events.count
-
+    static func tokenStats(from events: [CodexUsageEvent]) -> SessionStats {
+        var stats = SessionStats()
         var costUSD: Double = 0
-        for event in parsed.events {
+        for event in events {
             stats.totalTokens += event.totalTokens
             stats.inputTokens += event.inputTokens
             stats.outputTokens += event.outputTokens
@@ -273,62 +198,6 @@ class CodexClient: BaseAPIClient, AIServiceAPI {
             )
         }
 
-        let latestPrimaryPercent = parsed.rateLimits.primaryUsedPercent
-        let latestSecondaryPercent = parsed.rateLimits.secondaryUsedPercent
-        let latestPrimaryWindowMinutes = parsed.rateLimits.primaryWindowMinutes
-        let latestSecondaryWindowMinutes = parsed.rateLimits.secondaryWindowMinutes
-        let latestPrimaryResetTime = parsed.rateLimits.primaryResetTime
-        let latestSecondaryResetTime = parsed.rateLimits.secondaryResetTime
-        let latestPlanType = parsed.rateLimits.planType
-        stats.primaryWindowMinutes = latestPrimaryWindowMinutes
-        stats.secondaryWindowMinutes = latestSecondaryWindowMinutes
-
-        if let resetTime = latestPrimaryResetTime {
-            let windowMinutes = latestPrimaryWindowMinutes ?? 300
-            stats.resetDate = nextResetDate(after: resetTime, windowMinutes: windowMinutes, now: now)
-            if resetTime <= now {
-                stats.fiveHourUsagePercent = 0
-            } else {
-                stats.fiveHourUsagePercent = latestPrimaryPercent
-            }
-        } else if let primary = latestPrimaryPercent {
-            stats.fiveHourUsagePercent = primary
-        }
-
-        if let resetTime = latestSecondaryResetTime {
-            let windowMinutes = latestSecondaryWindowMinutes ?? 10080
-            stats.sevenDayResetDate = nextResetDate(after: resetTime, windowMinutes: windowMinutes, now: now)
-            if resetTime <= now {
-                stats.sevenDayUsagePercent = 0
-            } else {
-                stats.sevenDayUsagePercent = latestSecondaryPercent
-            }
-        } else if let secondary = latestSecondaryPercent {
-            stats.sevenDayUsagePercent = secondary
-        }
-
-        // Determine tier from plan type or heuristics
-        if let plan = latestPlanType {
-            stats.tier = "Codex \(plan.capitalized)"
-        } else {
-            stats.tier = detectTier(messageCount: stats.messageCount)
-        }
-
-        // Set limits based on tier
-        switch stats.tier.lowercased() {
-        case let t where t.contains("pro"):
-            stats.estimatedLimit = 1500
-        default:
-            stats.estimatedLimit = 225
-        }
-
-        // Fallback: calculate usage from message count if no rate_limits
-        if stats.fiveHourUsagePercent == nil {
-            let messageLimit = Double(stats.estimatedLimit)
-            stats.fiveHourUsagePercent = min(100, Double(stats.messageCount) / messageLimit * 100)
-        }
-
-        // Real API-equivalent cost from per-event model pricing
         stats.estimatedCost = Decimal(costUSD)
 
         return stats
@@ -371,10 +240,10 @@ class CodexClient: BaseAPIClient, AIServiceAPI {
                         return snapshot
                     }
                 } catch let error as APIError {
-                    if case .unauthorized = error {
-                        throw error
+                    switch error {
+                    case .unauthorized, .rateLimitExceeded, .httpError(403, _): throw error
+                    default: lastError = error
                     }
-                    lastError = error
                 } catch {
                     lastError = error
                 }
@@ -386,42 +255,6 @@ class CodexClient: BaseAPIClient, AIServiceAPI {
         }
 
         return nil
-    }
-
-    private func applyRemoteRateLimits(_ snapshot: RemoteRateLimitSnapshot, to stats: inout SessionStats, now: Date) {
-        // Carry the reported window lengths through. Dropping them meant the
-        // labels fell back to an assumed 5h/7d pair, so a weekly window showed
-        // up as "5h" with a reset six days out.
-        if let minutes = snapshot.primaryWindowMinutes { stats.primaryWindowMinutes = minutes }
-        if let minutes = snapshot.secondaryWindowMinutes { stats.secondaryWindowMinutes = minutes }
-
-        if let resetTime = snapshot.primaryResetTime {
-            let windowMinutes = snapshot.primaryWindowMinutes ?? stats.primaryWindowMinutes ?? 300
-            stats.resetDate = nextResetDate(after: resetTime, windowMinutes: windowMinutes, now: now)
-            if resetTime <= now {
-                stats.fiveHourUsagePercent = 0
-            } else if let percent = snapshot.primaryUsedPercent {
-                stats.fiveHourUsagePercent = percent
-            }
-        } else if let percent = snapshot.primaryUsedPercent {
-            stats.fiveHourUsagePercent = percent
-        }
-
-        if let resetTime = snapshot.secondaryResetTime {
-            let windowMinutes = snapshot.secondaryWindowMinutes ?? stats.secondaryWindowMinutes ?? 10080
-            stats.sevenDayResetDate = nextResetDate(after: resetTime, windowMinutes: windowMinutes, now: now)
-            if resetTime <= now {
-                stats.sevenDayUsagePercent = 0
-            } else if let percent = snapshot.secondaryUsedPercent {
-                stats.sevenDayUsagePercent = percent
-            }
-        } else if let percent = snapshot.secondaryUsedPercent {
-            stats.sevenDayUsagePercent = percent
-        }
-
-        if let plan = snapshot.planType {
-            stats.tier = "Codex \(plan.capitalized)"
-        }
     }
 
     private func loadAuthJSON() -> [String: Any]? {
@@ -553,39 +386,5 @@ class CodexClient: BaseAPIClient, AIServiceAPI {
         components.path = path
         components.query = nil
         return components.url
-    }
-
-    private func nextResetDate(after resetTime: Date, windowMinutes: Int, now: Date) -> Date {
-        let windowSeconds = TimeInterval(windowMinutes * 60)
-        guard windowSeconds > 0 else { return resetTime }
-        if resetTime > now { return resetTime }
-
-        let elapsed = now.timeIntervalSince(resetTime)
-        let windowsElapsed = floor(elapsed / windowSeconds) + 1
-        return resetTime.addingTimeInterval(windowsElapsed * windowSeconds)
-    }
-
-    private func detectTier(messageCount: Int) -> String {
-        // Pro users typically have higher limits
-        // This is a heuristic - could be improved with config file detection
-        let configPath = "\(codexHome)/config.toml"
-        if let config = try? String(contentsOfFile: configPath, encoding: .utf8) {
-            if config.contains("pro") || config.contains("Pro") {
-                return "Codex Pro"
-            }
-        }
-
-        return "Codex Plus"
-    }
-
-    private func parseISO8601Date(_ string: String) -> Date? {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = formatter.date(from: string) {
-            return date
-        }
-        // Try without fractional seconds
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter.date(from: string)
     }
 }

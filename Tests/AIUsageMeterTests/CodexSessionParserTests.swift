@@ -351,4 +351,70 @@ final class CodexSessionParserTests: XCTestCase {
         XCTAssertEqual(result.events.count, 1)
         XCTAssertEqual(result.events.first?.totalTokens, 550)
     }
+
+    // MARK: - Rate limits
+
+    func test_weeklyPrimaryReplacesBothSlotsAndClearsNullSecondary() throws {
+        let observed = ts("\(fixtureDay)T15:01:00Z")
+        let reset = Int(observed.timeIntervalSince1970) + 604_800
+        let content = """
+        {"timestamp":"\(fixtureDay)T15:00:00Z","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":20,"window_minutes":300,"resets_at":123},"secondary":{"used_percent":90,"window_minutes":10080,"resets_at":456},"plan_type":"plus"}}}
+        {"timestamp":"\(fixtureDay)T15:01:00Z","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":3,"window_minutes":10080,"resets_at":\(reset)},"secondary":null}}}
+        """
+        let home = makeCodexHome(files: ["\(fixtureDir)/limits.jsonl": content])
+        defer { try? FileManager.default.removeItem(at: home) }
+        let parser = CodexSessionParser(codexHomeForTesting: home.path)
+        let limits = parser.parse(since: farPast).rateLimits
+        XCTAssertEqual(limits.observedAt, observed)
+        XCTAssertNil(limits.secondaryUsedPercent)
+        XCTAssertNil(limits.secondaryWindowMinutes)
+        XCTAssertNil(limits.secondaryResetTime)
+        XCTAssertNil(limits.planType)
+        let windows = limits.activeWindows(at: observed.addingTimeInterval(1))
+        XCTAssertEqual(windows.count, 1)
+        let weekly = try XCTUnwrap(windows.first)
+        XCTAssertEqual(weekly.percent, 3)
+        XCTAssertEqual(weekly.seconds, 604_800)
+        XCTAssertEqual(weekly.resetsAt, Date(timeIntervalSince1970: Double(reset)))
+        XCTAssertTrue(limits.activeWindows(at: weekly.resetsAt).isEmpty)
+        XCTAssertNil(parser.parse(since: observed.addingTimeInterval(1)).rateLimits.observedAt)
+    }
+
+    func test_observationTimeWinsOverFileAndLineOrder() throws {
+        let latest = """
+        {"timestamp":"\(fixtureDay)T12:05:00Z","payload":{"type":"token_count","rate_limits":{"limit_id":"codex","primary":{"used_percent":3,"window_minutes":10080}}}}
+        {"timestamp":"\(fixtureDay)T12:01:00Z","payload":{"type":"token_count","rate_limits":{"secondary":{"used_percent":80}}}}
+        {"timestamp":"\(fixtureDay)T12:06:00Z","payload":{"type":"token_count","rate_limits":{"limit_id":"other","primary":{"used_percent":91}}}}
+        {"timestamp":"invalid","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":92}}}}
+        """
+        let older = """
+        {"timestamp":"\(fixtureDay)T12:03:00Z","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":15,"window_minutes":300},"secondary":{"used_percent":34}}}}
+        """
+        let home = makeCodexHome(files: ["\(fixtureDir)/a.jsonl": latest, "\(fixtureDir)/b.jsonl": older])
+        defer { try? FileManager.default.removeItem(at: home) }
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-3600)],
+            ofItemAtPath: home.appendingPathComponent("sessions/\(fixtureDir)/a.jsonl").path)
+        let limits = CodexSessionParser(codexHomeForTesting: home.path).parse(since: farPast).rateLimits
+        XCTAssertEqual(limits.observedAt, ts("\(fixtureDay)T12:05:00Z"))
+        XCTAssertEqual(limits.primaryUsedPercent, 3)
+        XCTAssertEqual(limits.primaryWindowMinutes, 10_080)
+        XCTAssertNil(limits.secondaryUsedPercent)
+        XCTAssertTrue(limits.activeWindows(at: Date()).isEmpty, "No reset to verify freshness")
+    }
+
+    func test_partialSnapshotDoesNotInheritResetOrReviveExpiredWindow() {
+        let observed = ts("\(fixtureDay)T14:00:00Z")
+        let reset = Int(observed.timeIntervalSince1970) + 60
+        let content = """
+        {"timestamp":"\(fixtureDay)T13:59:00Z","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":20,"window_minutes":300,"resets_at":\(reset)}}}}
+        {"timestamp":"\(fixtureDay)T14:00:00Z","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":5},"secondary":{"used_percent":0,"window_minutes":300,"resets_at":\(reset)}}}}
+        """
+        let home = makeCodexHome(files: ["\(fixtureDir)/partial.jsonl": content])
+        defer { try? FileManager.default.removeItem(at: home) }
+        let limits = CodexSessionParser(codexHomeForTesting: home.path).parse(since: farPast).rateLimits
+        XCTAssertNil(limits.primaryResetTime)
+        XCTAssertNil(limits.primaryWindowMinutes)
+        XCTAssertEqual(limits.activeWindows(at: observed).map { $0.seconds }, [18_000])
+        XCTAssertTrue(limits.activeWindows(at: observed.addingTimeInterval(60)).isEmpty)
+    }
 }

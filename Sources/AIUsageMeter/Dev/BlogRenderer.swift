@@ -47,9 +47,10 @@ enum BlogRenderer {
                 planName: plan, personKey: person, evidenceKey: "\(person)|\(id)")
             var usage = UsageData(
                 tokensUsed: 0, tokensLimit: 0, inputTokens: nil, outputTokens: nil,
-                periodStart: now, periodEnd: now, resetDate: nil, sevenDayResetDate: nil,
+                periodStart: now, periodEnd: now,
+                resetDate: windows.fiveHour?.resetsAt, sevenDayResetDate: windows.sevenDay?.resetsAt,
                 currentCost: nil, projectedCost: nil, currency: "USD", tier: plan, lastUpdated: now,
-                fiveHourUsage: windows.first?.percent, sevenDayUsage: windows.dropFirst().first?.percent,
+                fiveHourUsage: windows.fiveHour?.percent, sevenDayUsage: windows.sevenDay?.percent,
                 windows: windows)
             usage.plan = PlanIdentity(key: "\(person)|\(id)", personKey: person, email: email,
                                       orgName: org, planName: plan)

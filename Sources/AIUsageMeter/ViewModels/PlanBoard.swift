@@ -18,7 +18,7 @@ struct PlanRow: Identifiable {
 
     /// Live numbers the advisor may act on.
     var isLive: Bool {
-        login.hasLoaded && login.lastError == nil && !login.usage.windows.isEmpty
+        login.hasLiveQuota
     }
 
     var quota: PlanQuota {
@@ -107,7 +107,7 @@ extension AppState {
         let now = Date()
         let burning = candidates
             .compactMap { row -> (PlanRow, Date)? in
-                let latest = ([row.login] + row.otherLogins).compactMap(\.lastIncreaseAt).max()
+                let latest = ([row.login] + row.otherLogins).filter(\.hasLiveQuota).compactMap(\.lastIncreaseAt).max()
                 guard let latest, now.timeIntervalSince(latest) < 3 * 3600 else { return nil }
                 return (row, latest)
             }
@@ -152,13 +152,13 @@ extension AppState {
     }
 
     static func isHealthy(_ login: ServiceViewModel) -> Bool {
-        login.hasLoaded && login.lastError == nil
+        login.hasLiveQuota
     }
 
     /// Orders logins into one plan: working beats failing, fresh beats stale,
     /// and the CLI's own login wins a tie.
     private static func health(of login: ServiceViewModel) -> (Int, Date, Int) {
-        let working = login.hasLoaded && login.lastError == nil ? 1 : 0
+        let working = login.hasLiveQuota ? 1 : 0
         let updated = login.hasLoaded ? login.usage.lastUpdated : .distantPast
         return (working, updated, login.account?.isDefault == true ? 1 : 0)
     }

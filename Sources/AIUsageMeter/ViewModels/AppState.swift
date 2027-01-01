@@ -29,7 +29,6 @@ class AppState {
     private var refreshInterval: TimeInterval = 300
     private var didStartRefreshWorkflow: Bool = false
     private var processMonitorTimer: Timer?
-    private var rateLimitRetryScheduled = false
     private var tokenUsageTask: Task<Void, Never>?
     private var tokenUsageRefreshPending = false
     private let dataStore = DataStore.shared
@@ -63,6 +62,8 @@ class AppState {
     }
 
     init() {
+        // Rendering fixtures must not discover real logins or prompt the Keychain.
+        if Self.isFixtureRun && Self.isRenderRun { return }
         setupPlaceholderServices()
         loadPersistedConfiguration()
         loadLaunchAtLoginState()
@@ -390,9 +391,13 @@ class AppState {
         setupPlaceholderServices()
         loadPersistedConfiguration()
         for index in services.indices {
-            guard let id = services[index].account?.id, let old = previous[id] else { continue }
+            guard let current = services[index].account, let old = previous[current.id],
+                  current.identityKey == old.account?.identityKey,
+                  current.evidenceKey == old.account?.evidenceKey,
+                  current.declaredPlanKey == old.account?.declaredPlanKey else { continue }
+            // The default row ID can survive a switch to a different workspace.
             services[index].usage = old.usage
-            services[index].lastError = old.lastError
+            services[index].failure = old.failure
             services[index].hasLoaded = old.hasLoaded
         }
         updateAdvice()
@@ -484,6 +489,7 @@ class AppState {
                 return nil
             }
             guard !redundant.contains(service.id) else { return nil }
+            if case .throttled(let until) = service.failure, until > Date() { return nil }
             let label = service.accountLabel.map { "\(service.name) (\($0))" } ?? service.name
             print("📡 Fetching: \(label)")
             return Job(
@@ -516,7 +522,7 @@ class AppState {
                         print("✅ \(job.name): \(usage.usagePercentage)%")
                         return (job.id, job.name, .success(usage))
                     } catch {
-                        print("❌ \(job.name) error: \(error)")
+                        print("Usage read failed for \(job.name)")
                         return (job.id, job.name, .failure(error))
                     }
                 }
@@ -530,6 +536,7 @@ class AppState {
             }
         }
 
+        // This is an attempt timestamp. The footer reports partial or total failures separately.
         lastRefreshDate = Date()
         errorMessage = errors.isEmpty ? nil : errors.joined(separator: "; ")
         updateAdvice()
@@ -544,12 +551,25 @@ class AppState {
             tokenUsageRefreshPending = true
             return
         }
-        tokenUsageTask = Task { [weak self] in
-            let summary = await Task.detached(priority: .utility) {
-                Self.parseTokenUsageLogs()
+        let login = services.first { $0.acceptsLocalStats }
+        let started = login?.usage.periodStart, observed = login?.usage.lastUpdated
+        tokenUsageTask = Task { [weak self, weak login] in
+            let (summary, stats) = await Task.detached(priority: .utility) {
+                let summary = Self.parseTokenUsageLogs()
+                // The summary has just warmed the same parser's canonical cache.
+                // Restrict totals to the interval of this exact quota read.
+                var stats: CodexClient.SessionStats?
+                if let started, let observed {
+                    let events = CodexSessionParser.shared.parse(since: started).events
+                    stats = CodexClient.tokenStats(from: events.filter { $0.timestamp <= observed })
+                }
+                return (summary, stats)
             }.value
             guard let self else { return }
             self.tokenUsage = summary
+            if let login, let stats, let observed, self.services.contains(where: { $0 === login }) {
+                login.applyLocalStats(stats, observed: observed)
+            }
             self.tokenUsageTask = nil
             if self.tokenUsageRefreshPending {
                 self.tokenUsageRefreshPending = false
@@ -572,67 +592,12 @@ class AppState {
         )
     }
 
-    /// Stores one account's result. Returns an error line for the summary, if any.
+    /// Store only observed provider samples, not repeatedly re-read CLI logs.
     private func apply(_ result: Result<UsageData, Error>, to id: UUID, name serviceName: String) -> String? {
-        // The row may have been removed while the request was in flight.
-        guard let index = services.firstIndex(where: { $0.id == id }) else { return nil }
-        switch result {
-        case .success(let usage):
-            services[index].usage = usage
-            services[index].lastError = nil
-            services[index].hasLoaded = true
-            services[index].computeDelta()
-            print("📊 Updated \(serviceName): \(usage.usagePercentage)%")
-
-            let historyEntry = UsageHistoryEntry(
-                serviceType: services[index].config.serviceType,
-                fiveHourUsage: usage.fiveHourUsage,
-                sevenDayUsage: usage.sevenDayUsage,
-                accountId: services[index].account?.id
-            )
-            UsageHistoryStore.shared.saveEntry(historyEntry)
-            return nil
-
-        case .failure(let error):
-            // Rate limit: keep previous data, don't show as error
-            if let apiError = error as? APIError,
-               case .rateLimitExceeded(let until) = apiError {
-                print("⏳ \(serviceName): rate limited, keeping previous data")
-                // A row that has real numbers can quietly keep them. A row
-                // that has never loaded cannot: staying silent left it
-                // spinning "Updating…" forever with no hint why, which is
-                // exactly the state a user reads as "broken".
-                if !services[index].hasLoaded {
-                    let wait = until.map { Durations.compact($0.timeIntervalSinceNow) }
-                    services[index].lastError = wait.map { "요청 제한 — \($0) 뒤 다시 시도 (rate limit)" }
-                        ?? "요청이 많아 잠시 후 다시 시도합니다 (rate limit)"
-                }
-                // A short throttle is worth an early retry. A lockout the
-                // provider has timed is not: retrying every account every 75
-                // seconds for most of an hour buys nothing, and the regular
-                // refresh picks the account up once it lifts.
-                if until.map({ $0.timeIntervalSinceNow < 120 }) ?? true {
-                    scheduleRateLimitRetry()
-                }
-                return nil
-            }
-            services[index].lastError = error.localizedDescription
-            return "\(serviceName): \(error.localizedDescription)"
-        }
-    }
-
-    /// After a 429 on first load, retry well before the normal 5-min cycle so the
-    /// card doesn't sit on "Loading". Coalesced so repeated 429s schedule just one.
-    private func scheduleRateLimitRetry() {
-        guard !rateLimitRetryScheduled else { return }
-        rateLimitRetryScheduled = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 75) { [weak self] in
-            Task { @MainActor in
-                guard let self else { return }
-                self.rateLimitRetryScheduled = false
-                await self.refresh(interactive: false)
-            }
-        }
+        guard let service = services.first(where: { $0.id == id }) else { return nil }
+        service.receive(result)
+        if let sample = service.historySample { UsageHistoryStore.shared.saveEntry(sample) }
+        return service.lastError.map { "\(serviceName): \($0)" }
     }
 
     /// nonisolated so the refresh TaskGroup can build clients up-front on the
@@ -657,7 +622,8 @@ class ServiceViewModel: Identifiable {
     let id: UUID
     var config: ServiceConfig
     var usage: UsageData
-    var lastError: String?
+    var failure: UsageReadFailure?
+    var lastError: String? { failure?.message }
     /// The specific login this row reports on. nil for providers we can't
     /// enumerate (Gemini) or a machine with no logins yet.
     let account: ProviderAccount?
@@ -691,22 +657,68 @@ class ServiceViewModel: Identifiable {
         previousSevenDayUsage = sevenDayUsage
     }
 
-    /// Call after updating usage to compute deltas and consuming state.
-    func computeDelta() {
-        let currentFive = fiveHourUsage ?? usagePercentage
-        let currentSeven = sevenDayUsage ?? 0
+    /// Error state is independent of the last good snapshot. A 429 must never
+    /// silently promote an old balance to a current fact (or a recommendation).
+    func receive(_ result: Result<UsageData, Error>, now: Date = Date()) {
+        switch result {
+        case .success(let value):
+            guard !value.windows.isEmpty || value.limitReached || config.serviceType == .gemini else {
+                failure = .unavailable
+                return
+            }
+            usage = value
+            hasLoaded = true
+            failure = nil
+            if value.localObservationAt == nil { computeDelta() }
+        case .failure(let error):
+            failure = UsageReadFailure(error, now: now)
+        }
+    }
 
-        if let prevFive = previousFiveHourUsage {
-            let delta = currentFive - prevFive
-            fiveHourDelta = delta > 0.1 ? delta : 0
+    var hasLiveQuota: Bool {
+        hasLoaded && failure == nil && usage.localObservationAt == nil
+            && (!usage.windows.isEmpty || usage.limitReached)
+    }
+
+    var isQuotaExhausted: Bool { hasLiveQuota && usage.limitReached }
+
+    var showsMeter: Bool {
+        hasLiveQuota && !usage.limitReached && (fiveHourUsage != nil || sevenDayUsage != nil)
+    }
+
+    var historySample: UsageHistoryEntry? {
+        guard hasLiveQuota, fiveHourUsage != nil || sevenDayUsage != nil else { return nil }
+        return UsageHistoryEntry(serviceType: config.serviceType, fiveHourUsage: fiveHourUsage,
+                                 sevenDayUsage: sevenDayUsage, accountId: account?.id,
+                                 timestamp: usage.lastUpdated)
+    }
+
+    var acceptsLocalStats: Bool {
+        config.serviceType == .codex && config.isEnabled && hasLiveQuota
+            && account?.isDefault != false && usage.awaitsLocalStats == true
+    }
+
+    /// A scan may outlive both an account switch and the next quota request.
+    /// Never change the observation time or append a second history sample.
+    func applyLocalStats(_ stats: CodexClient.SessionStats, observed: Date) {
+        guard acceptsLocalStats, usage.lastUpdated == observed else { return }
+        var updated = usage
+        updated.tokensUsed = stats.totalTokens
+        updated.inputTokens = stats.inputTokens
+        updated.outputTokens = stats.outputTokens
+        updated.currentCost = stats.estimatedCost
+        updated.awaitsLocalStats = nil
+        usage = updated
+    }
+
+    func computeDelta() {
+        func increase(_ current: Double?, _ previous: Double?) -> Double {
+            guard let current, let previous, current - previous > 0.1 else { return 0 }
+            return current - previous
         }
-        if let prevSeven = previousSevenDayUsage {
-            let delta = currentSeven - prevSeven
-            sevenDayDelta = delta > 0.1 ? delta : 0
-        }
-        if fiveHourDelta > 0 || sevenDayDelta > 0 {
-            lastIncreaseAt = Date()
-        }
+        fiveHourDelta = increase(fiveHourUsage, previousFiveHourUsage)
+        sevenDayDelta = increase(sevenDayUsage, previousSevenDayUsage)
+        if fiveHourDelta > 0 || sevenDayDelta > 0 { lastIncreaseAt = usage.lastUpdated }
     }
 
     var name: String { config.displayName }
@@ -735,12 +747,10 @@ class ServiceViewModel: Identifiable {
     /// as a confident "100% remaining" bar under a "Loading" badge.
     var hasLoaded: Bool = false
 
-    /// Any failure on a row that has never loaded is an authentication problem in
-    /// practice — a monitor can read usage or it can't. Sniffing the message text
-    /// for keywords silently missed new wordings (a Keychain-grant prompt read as
-    /// "everything is fine, 100% left"), so presence of an error is the signal and
-    /// the text is only used to choose which remedy to suggest.
-    var isAuthError: Bool { lastError != nil }
+    var isAuthError: Bool {
+        if case .login = failure { return true }
+        return false
+    }
 
     var status: ServiceStatus {
         if isAuthError { return .critical }
@@ -765,4 +775,36 @@ class ServiceViewModel: Identifiable {
 
 enum ServiceStatus {
     case normal, warning, critical
+}
+
+/// A failed read need not mean that a login is broken. Display only vetted
+/// messages, never a raw response body or an OAuth failure payload.
+enum UsageReadFailure: Equatable {
+    case throttled(Date)
+    case login(String)
+    case unavailable
+
+    init(_ error: Error, now: Date) {
+        guard let api = error as? APIError else { self = .unavailable; return }
+        switch api {
+        case .rateLimitExceeded(let until):
+            self = .throttled(until ?? now.addingTimeInterval(300))
+        case .unauthorized, .missingAPIKey:
+            self = .login(L.signInRequired)
+        case .httpError(401, let detail):
+            self = .login(detail?.contains("키체인") == true ? "키체인 접근을 한 번 허용해 주세요" : L.signInRequired)
+        case .httpError(403, _):
+            self = .login(L.permissionRequired)
+        default:
+            self = .unavailable
+        }
+    }
+
+    var message: String {
+        switch self {
+        case .throttled(let date): return L.quotaCooldown(date)
+        case .login(let message): return message
+        case .unavailable: return L.quotaUnavailable
+        }
+    }
 }

@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <clipPath id="plate">
+      <path d="M512 0 C735 0 791 0 854 25 C921 51 973 103 999 170 C1024 233 1024 289 1024 512 C1024 735 1024 791 999 854 C973 921 921 973 854 999 C791 1024 735 1024 512 1024 C289 1024 233 1024 170 999 C103 973 51 921 25 854 C0 791 0 735 0 512 C0 289 0 233 25 170 C51 103 103 51 170 25 C233 0 289 0 512 0Z"/>
+    </clipPath>
+    <linearGradient id="base" x1="150" y1="0" x2="802" y2="1030" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#32333c"/>
+      <stop offset="33.3%" stop-color="#202027"/>
+      <stop offset="66.7%" stop-color="#131317"/>
+      <stop offset="100%" stop-color="#0d0c10"/>
+    </linearGradient>
+    <radialGradient id="sky" cx="240" cy="-100" r="870" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#bbc3df" stop-opacity="0.185"/>
+      <stop offset="84%" stop-color="#b7badc" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="emberGlow" cx="535" cy="699" r="503" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ff5d11" stop-opacity="0.31"/>
+      <stop offset="46%" stop-color="#ff5218" stop-opacity="0.135"/>
+      <stop offset="89%" stop-color="#fe4b1b" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ember1" x1="265" y1="451" x2="252" y2="777" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffeba6"/>
+      <stop offset="33.3%" stop-color="#ffcb5b"/>
+      <stop offset="66.7%" stop-color="#ff9326"/>
+      <stop offset="100%" stop-color="#ff6020"/>
+    </linearGradient>
+    <linearGradient id="ember2" x1="402" y1="262" x2="396" y2="866" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fff4b9"/>
+      <stop offset="33.3%" stop-color="#ffcd59"/>
+      <stop offset="66.7%" stop-color="#ff9621"/>
+      <stop offset="100%" stop-color="#ff501a"/>
+    </linearGradient>
+    <linearGradient id="ember3" x1="605" y1="182" x2="529" y2="860" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffdf92"/>
+      <stop offset="33.3%" stop-color="#ffad3c"/>
+      <stop offset="66.7%" stop-color="#ff6822"/>
+      <stop offset="100%" stop-color="#fb371b"/>
+    </linearGradient>
+    <linearGradient id="ember4" x1="805" y1="397" x2="686" y2="771" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffaf53"/>
+      <stop offset="33.3%" stop-color="#ff7824"/>
+      <stop offset="66.7%" stop-color="#ff491c"/>
+      <stop offset="100%" stop-color="#ed2927"/>
+    </linearGradient>
+    <linearGradient id="highlight" x1="505" y1="185" x2="500" y2="860" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.82"/>
+      <stop offset="29%" stop-color="#fff5ce" stop-opacity="0.38"/>
+      <stop offset="76%" stop-color="#ffeed1" stop-opacity="0.13"/>
+      <stop offset="100%" stop-color="#ffddc1" stop-opacity="0.23"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="115" y1="2" x2="285" y2="1002" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.52"/>
+      <stop offset="20%" stop-color="#ecefff" stop-opacity="0.115"/>
+      <stop offset="54%" stop-color="#ffffff" stop-opacity="0.04"/>
+      <stop offset="89%" stop-color="#eeeeff" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.23"/>
+    </linearGradient>
+    <filter id="lift" x="-30%" y="-30%" width="160%" height="165%" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="14" stdDeviation="15" flood-color="#050408" flood-opacity=".48"/>
+      <feDropShadow dx="0" dy="3" stdDeviation="3.5" flood-color="#210e04" flood-opacity=".25"/>
+    </filter>
+  </defs>
+  <g clip-path="url(#plate)">
+    <path d="M0 0H1024V1024H0Z" fill="url(#base)"/>
+    <path d="M0 0H1024V1024H0Z" fill="url(#sky)"/>
+    <path d="M0 0H1024V1024H0Z" fill="url(#emberGlow)"/>
+    <g filter="url(#lift)">
+      <path id="bar-1" d="M125.9 566.6 C138.44 510.95 201.58 463.7 247.46 418.55 L280.57 388.1 Q313.92 356.6 306.11 391.25 L229.68 730.4 Q223.29 758.75 199.44 738.8 C139.63 687.35 110.75 633.8 125.9 566.6 Z" fill="url(#ember1)"/>
+      <path id="bar-2" d="M366.45 421.7 C377.81 371.3 396.32 345.05 436.82 305.15 L524.23 220.1 Q557.34 189.65 547.88 231.65 L417.02 812.3 Q410.87 839.6 384.99 833.3 C353.86 827 325.44 813.35 298.54 797.6 Q284.34 786.05 289.07 765.05 Z" fill="url(#ember2)"/>
+      <path id="bar-3" d="M631.51 163.4 Q639.79 126.65 662.23 152.9 L711.53 204.35 C738.74 232.7 747.26 269.45 734.48 326.15 L636.99 758.75 Q631.08 785 608.52 796.55 C569.85 814.4 543.1 825.95 505.51 834.35 Q478.89 840.65 485.75 810.2 Z" fill="url(#ember3)"/>
+      <path id="bar-4" d="M787.59 393.35 Q794.45 362.9 810.82 388.1 L846.82 442.7 C928.73 549.8 872.89 648.5 737.28 737.75 Q705.72 756.65 713.29 723.05 Z" fill="url(#ember4)"/>
+    </g>
+    <path d="M512 0 C735 0 791 0 854 25 C921 51 973 103 999 170 C1024 233 1024 289 1024 512 C1024 735 1024 791 999 854 C973 921 921 973 854 999 C791 1024 735 1024 512 1024 C289 1024 233 1024 170 999 C103 973 51 921 25 854 C0 791 0 735 0 512 C0 289 0 233 25 170 C51 103 103 51 170 25 C233 0 289 0 512 0Z" fill="none" stroke="url(#rim)" stroke-width="26"/>
+  </g>
+</svg>

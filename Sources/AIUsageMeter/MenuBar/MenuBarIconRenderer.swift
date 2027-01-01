@@ -5,6 +5,38 @@ import AIUsageMeterCore
 @MainActor
 enum MenuBarIconRenderer {
 
+    /// The axis is permanent, even if a provider drops a window. A weekly-only
+    /// cell has no segmented x-axis: its single waterline is not a full 5h quota.
+    enum Meter: Equatable {
+        case unavailable, exhausted
+        case weekly(height: Double)
+        case session(across: Double)
+        case dual(across: Double, height: Double)
+
+        init(five: Double?, week: Double?, live: Bool, exhausted: Bool) {
+            func remaining(_ used: Double?) -> Double? {
+                guard let used, used.isFinite, (0...100).contains(used) else { return nil }
+                return (100 - used) / 100
+            }
+            if exhausted { self = .exhausted; return }
+            guard live else { self = .unavailable; return }
+            switch (remaining(five), remaining(week)) {
+            case let (short?, long?): self = .dual(across: short, height: long)
+            case let (short?, nil): self = .session(across: short)
+            case let (nil, long?): self = .weekly(height: long)
+            case (nil, nil): self = .unavailable
+            }
+        }
+
+        var tag: String? {
+            switch self {
+            case .weekly: return "7d"
+            case .session: return "5h"
+            default: return nil
+            }
+        }
+    }
+
     /// How far into its pulse a consuming cell is, 0…1.
     ///
     /// A soft double beat, wide enough to read at the 5 Hz the menu bar
@@ -13,11 +45,9 @@ enum MenuBarIconRenderer {
     /// whole rest between beats — produce an identical frame the render gate
     /// skips.
     static func beat(for service: ServiceViewModel, at date: Date) -> Double {
-        guard service.isConsuming else { return 0 }
-        let remaining = max(
-            max(0, 100.0 - (service.fiveHourUsage ?? service.usagePercentage)),
-            max(0, 100.0 - (service.sevenDayUsage ?? service.usagePercentage))
-        ) / 100.0
+        guard service.isConsuming, service.showsMeter else { return 0 }
+        let remaining = [service.fiveHourUsage, service.sevenDayUsage]
+            .compactMap { $0 }.map { max(0, 100 - $0) }.max().map { $0 / 100 } ?? 0
         // Less headroom, faster pulse — the cue the old heartbeat gave.
         let period = 1.2 + remaining * 1.2
         let offset: TimeInterval = service.config.serviceType == .codex ? 0.37 : 0
@@ -59,10 +89,9 @@ enum MenuBarIconRenderer {
             return ServiceSnapshot(
                 brandColor: service.config.serviceType.brandColor.nsColor,
                 serviceType: service.config.serviceType,
-                fiveHourUsage: service.fiveHourUsage,
-                sevenDayUsage: service.sevenDayUsage,
-                usagePercentage: service.usagePercentage,
-                isConsuming: service.isConsuming,
+                meter: Meter(five: service.fiveHourUsage, week: service.sevenDayUsage,
+                             live: service.showsMeter, exhausted: service.isQuotaExhausted),
+                isConsuming: service.isConsuming && service.showsMeter,
                 beat: beat(for: service, at: animationDate)
             )
         }
@@ -92,9 +121,7 @@ enum MenuBarIconRenderer {
     private struct ServiceSnapshot {
         let brandColor: NSColor
         let serviceType: ServiceType
-        let fiveHourUsage: Double?
-        let sevenDayUsage: Double?
-        let usagePercentage: Double
+        let meter: Meter
         let isConsuming: Bool
         let beat: Double
     }
@@ -111,8 +138,7 @@ enum MenuBarIconRenderer {
         let borderColor = dark ? NSColor.white.withAlphaComponent(0.55) : NSColor.black.withAlphaComponent(0.40)
         let emptyBarColor = dark ? NSColor.white.withAlphaComponent(0.10) : NSColor.black.withAlphaComponent(0.10)
 
-        let fiveHourRemaining = max(0, 100.0 - (service.fiveHourUsage ?? service.usagePercentage)) / 100.0
-        let sevenDayRemaining = max(0, 100.0 - (service.sevenDayUsage ?? service.usagePercentage)) / 100.0
+        let meter = service.meter
 
         // While an agent is consuming, border and fill pulse with the beat.
         let beat = CGFloat(service.beat)
@@ -132,17 +158,20 @@ enum MenuBarIconRenderer {
             .foregroundColor: labelColor,
         ]
 
-        let labelSize = label.size(withAttributes: labelAttrs)
-        NSAttributedString(string: label, attributes: labelAttrs)
-            .draw(at: NSPoint(x: x + (width - labelSize.width) / 2, y: height - 9))
+        let title = NSMutableAttributedString(string: label, attributes: labelAttrs)
+        if let tag = meter.tag {
+            title.append(NSAttributedString(string: " " + tag, attributes: [
+                .font: NSFont.systemFont(ofSize: 7, weight: .semibold),
+                .foregroundColor: labelColor.withAlphaComponent(0.78)
+            ]))
+        }
+        title.draw(at: NSPoint(x: x + (width - title.size().width) / 2, y: height - 9))
 
         let barCount = 10
         let barAreaWidth = width - 4
         let barWidth: CGFloat = (barAreaWidth - CGFloat(barCount - 1) * 1) / CGFloat(barCount)
         let maxBarHeight: CGFloat = 10
         let barY: CGFloat = 2
-
-        let barHeight = maxBarHeight * max(0.2, CGFloat(sevenDayRemaining))
 
         let frameRect = NSRect(x: x + 1, y: barY - 1, width: barAreaWidth + 2, height: maxBarHeight + 2)
         let framePath = NSBezierPath(roundedRect: frameRect, xRadius: 2, yRadius: 2)
@@ -154,21 +183,59 @@ enum MenuBarIconRenderer {
         framePath.lineWidth = 0.75
         framePath.stroke()
 
+        func level(_ fraction: Double) -> CGFloat {
+            // Keep a positive sliver visible. A real zero has no colored pixels.
+            fraction == 0 ? 0 : max(0.5, maxBarHeight * CGFloat(fraction))
+        }
+        let remaining: Double
+        let barHeight: CGFloat
+        switch meter {
+        case .weekly(let height):
+            // No session: no columns. The same fixed baseline and ten-point
+            // vertical scale as the dual meter, regardless of provider.
+            let track = NSRect(x: x + 2, y: barY, width: barAreaWidth, height: maxBarHeight)
+            emptyBarColor.setFill()
+            NSBezierPath(rect: track).fill()
+            if height > 0 {
+                color.withAlphaComponent(fillAlpha).setFill()
+                NSBezierPath(rect: NSRect(x: track.minX, y: barY, width: track.width,
+                                          height: level(height))).fill()
+            }
+            return
+        case .dual(let across, let height):
+            remaining = across
+            barHeight = level(height)
+        case .session(let across):
+            remaining = across
+            barHeight = maxBarHeight
+        case .exhausted:
+            remaining = 0
+            barHeight = 0
+        case .unavailable:
+            // A hatched outline is neither a full balance nor an empty one.
+            let stripes = NSBezierPath()
+            for step in 0..<6 {
+                let left = x + 3 + CGFloat(step) * 5.25
+                stripes.move(to: NSPoint(x: left, y: barY + 1.5))
+                stripes.line(to: NSPoint(x: left + 5, y: barY + maxBarHeight - 1.5))
+            }
+            labelColor.withAlphaComponent(dark ? 0.44 : 0.34).setStroke()
+            stripes.lineWidth = 1
+            stripes.stroke()
+            return
+        }
         for i in 0..<barCount {
             let barX = x + 2 + CGFloat(i) * (barWidth + 1)
-            let fillRect = NSRect(x: barX, y: barY, width: barWidth, height: barHeight)
-
-            let barPosition = CGFloat(i + 1) / CGFloat(barCount)
-            let shouldFill = barPosition <= CGFloat(fiveHourRemaining) + 0.05
-
-            if shouldFill {
-                let fillColor = color.withAlphaComponent(fillAlpha)
-                fillColor.setFill()
-            } else {
-                emptyBarColor.setFill()
-            }
-
-            NSBezierPath(rect: fillRect).fill()
+            // Even the unfilled columns stop at the weekly level, as in the
+            // original renderer. This keeps 7d readable when 5h reaches zero.
+            let slot = NSRect(x: barX, y: barY, width: barWidth, height: barHeight)
+            emptyBarColor.setFill()
+            NSBezierPath(rect: slot).fill()
+            let fraction = min(1, max(0, CGFloat(remaining) * CGFloat(barCount) - CGFloat(i)))
+            guard fraction > 0, barHeight > 0 else { continue }
+            let fill = NSRect(x: barX, y: barY, width: max(0.5, barWidth * fraction), height: barHeight)
+            color.withAlphaComponent(fillAlpha).setFill()
+            NSBezierPath(rect: fill).fill()
         }
     }
 

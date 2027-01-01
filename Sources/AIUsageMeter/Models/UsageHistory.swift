@@ -79,68 +79,42 @@ class UsageHistoryStore {
             .sorted { $0.timestamp < $1.timestamp }
     }
 
+    /// A missing window isn't an observation of 0% usage. In particular,
+    /// weekly-only accounts must not dilute the five-hour average.
+    struct Bucket {
+        private var shortSum = 0.0, longSum = 0.0
+        private var shortCount = 0, longCount = 0
+
+        mutating func add(_ sample: UsageHistoryEntry) {
+            if let value = sample.fiveHourUsage { shortSum += value; shortCount += 1 }
+            if let value = sample.sevenDayUsage { longSum += value; longCount += 1 }
+        }
+
+        var fiveHour: Double? { shortCount > 0 ? shortSum / Double(shortCount) : nil }
+        var sevenDay: Double? { longCount > 0 ? longSum / Double(longCount) : nil }
+    }
+
     func getHourlyAverages(for serviceType: ServiceType, hours: Int = 24) -> [(hour: Int, fiveHour: Double?, sevenDay: Double?)] {
-        let entries = getHistory(for: serviceType, hours: hours)
         let calendar = Calendar.current
-
-        // Group by hour
-        var hourlyData: [Int: (fiveHourSum: Double, sevenDaySum: Double, count: Int)] = [:]
-
-        for entry in entries {
+        var buckets: [Int: Bucket] = [:]
+        for entry in getHistory(for: serviceType, hours: hours) {
             let hour = calendar.component(.hour, from: entry.timestamp)
-            var data = hourlyData[hour] ?? (0, 0, 0)
-            if let fh = entry.fiveHourUsage {
-                data.fiveHourSum += fh
-            }
-            if let sd = entry.sevenDayUsage {
-                data.sevenDaySum += sd
-            }
-            data.count += 1
-            hourlyData[hour] = data
+            buckets[hour, default: Bucket()].add(entry)
         }
-
-        // Convert to averages
-        return (0..<24).map { hour in
-            if let data = hourlyData[hour], data.count > 0 {
-                return (hour, data.fiveHourSum / Double(data.count), data.sevenDaySum / Double(data.count))
-            }
-            return (hour, nil, nil)
-        }
+        return (0..<24).map { hour in (hour, buckets[hour]?.fiveHour, buckets[hour]?.sevenDay) }
     }
 
     func getDailyHistory(for serviceType: ServiceType, days: Int = 7) -> [(date: Date, fiveHour: Double?, sevenDay: Double?)] {
-        let entries = loadHistory().filter { $0.serviceType == serviceType }
         let calendar = Calendar.current
-
-        // Group by day
-        var dailyData: [String: (fiveHourSum: Double, sevenDaySum: Double, count: Int, date: Date)] = [:]
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd"
-
-        for entry in entries {
-            let key = formatter.string(from: entry.timestamp)
-            var data = dailyData[key] ?? (0, 0, 0, entry.timestamp)
-            if let fh = entry.fiveHourUsage {
-                data.fiveHourSum += fh
-            }
-            if let sd = entry.sevenDayUsage {
-                data.sevenDaySum += sd
-            }
-            data.count += 1
-            dailyData[key] = data
+        let today = calendar.startOfDay(for: Date())
+        var buckets: [Date: Bucket] = [:]
+        for entry in loadHistory() where entry.serviceType == serviceType {
+            let day = calendar.startOfDay(for: entry.timestamp)
+            buckets[day, default: Bucket()].add(entry)
         }
-
-        // Get last N days
-        let result: [(date: Date, fiveHour: Double?, sevenDay: Double?)] = (0..<days).compactMap { dayOffset in
-            let date = calendar.date(byAdding: .day, value: -dayOffset, to: Date())!
-            let key = formatter.string(from: date)
-
-            if let data = dailyData[key], data.count > 0 {
-                return (date, data.fiveHourSum / Double(data.count), data.sevenDaySum / Double(data.count))
-            }
-            return (date, nil, nil)
-        }.reversed()
-
-        return Array(result)
+        return (0..<max(0, days)).reversed().compactMap { offset in
+            guard let day = calendar.date(byAdding: .day, value: -offset, to: today) else { return nil }
+            return (day, buckets[day]?.fiveHour, buckets[day]?.sevenDay)
+        }
     }
 }

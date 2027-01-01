@@ -46,10 +46,10 @@ struct SettingsPanel: View {
                 Spacer()
             }
             .padding(.horizontal, 16)
-            .padding(.vertical, 12)
+            .padding(.vertical, 10)
 
-            ScrollView {
-                VStack(spacing: 14) {
+            ScrollView(.vertical) {
+                VStack(spacing: 12) {
                     // MARK: - Services
                     settingsSection(title: L.services, delay: 0.0) {
                         VStack(spacing: 0) {
@@ -109,6 +109,8 @@ struct SettingsPanel: View {
                                         Text("30m").tag(TimeInterval(1800))
                                     }
                                     .pickerStyle(.segmented)
+                                    .labelsHidden()
+                                    .frame(minWidth: 0, maxWidth: .infinity)
                                 }
                             }
 
@@ -220,7 +222,8 @@ struct SettingsPanel: View {
                                 .disabled(Updater.shared.isUpdating)
                             }
                         }
-                        .padding(10)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
                         .premiumCard()
                     }
 
@@ -262,9 +265,12 @@ struct SettingsPanel: View {
                     }
                 }
                 .padding(.horizontal, 16)
-                .padding(.vertical, 8)
+                .padding(.top, 4)
+                // Keep the support card clear of the rounded window edge.
+                .padding(.bottom, 16)
             }
-            .scrollIndicators(.hidden)
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollIndicators(.automatic)
         }
         .onAppear {
             withAnimation { appeared = true }
@@ -433,7 +439,7 @@ struct SettingsPanel: View {
     // MARK: - Settings Helpers
 
     private func settingsSection<Content: View>(title: String, delay: Double, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 5) {
             Text(title)
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.tertiary)
@@ -463,7 +469,7 @@ struct SettingsPanel: View {
                 .frame(width: 38, height: 22)
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 8)
+        .padding(.vertical, 6)
     }
 
     private func settingsRow<Content: View>(icon: String, iconColor: Color, @ViewBuilder content: () -> Content) -> some View {

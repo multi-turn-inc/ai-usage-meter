@@ -495,31 +495,31 @@ class LocalizationManager {
 
     var menuBarLegendDescription: String {
         switch currentLanguage {
-        case .english: return "Horizontal fill shows 5h remaining. Bar height shows 7d remaining."
-        case .korean: return "가로 채움은 5시간(5h) 남은 양, 세로 높이는 7일(7d) 남은 양을 뜻해요."
-        case .japanese: return "横方向の埋まり具合が5時間(5h)の残量、バーの高さが7日(7d)の残量を示します。"
-        case .chinese: return "横向填充表示5小时(5h)剩余，柱形高度表示7天(7d)剩余。"
-        case .spanish: return "El relleno horizontal muestra lo que queda en 5 h; la altura de las barras muestra lo que queda en 7 días."
-        case .french: return "Le remplissage horizontal indique le restant sur 5 h ; la hauteur des barres indique le restant sur 7 j."
-        case .german: return "Die horizontale Füllung zeigt den Rest für 5 Std.; die Balkenhöhe zeigt den Rest für 7 Tage."
-        case .portuguese: return "O preenchimento horizontal mostra o restante em 5 h; a altura das barras mostra o restante em 7 dias."
-        case .russian: return "Горизонтальная заполненность показывает остаток за 5 ч, а высота столбиков — остаток за 7 дн."
-        case .italian: return "Il riempimento orizzontale mostra il restante in 5 h; l'altezza delle barre mostra il restante in 7 gg."
+        case .english: return "Columns show 5h remaining, height shows 7d. A single level means 7d only. Stripes mean unavailable."
+        case .korean: return "가로로 채운 칸 수는 5시간 잔량, 높이는 7일 잔량이에요. 7일 한도만 있으면 칸을 나누지 않고 높이만 보여줘요. 사선은 조회할 수 없다는 뜻이에요."
+        case .japanese: return "横の目盛りは5時間、高さは7日の残量です。7日のみなら高さだけを表示します。斜線は未取得です。"
+        case .chinese: return "横向格数表示5小时剩余额度，高度表示7天剩余额度。仅有7天额度时只显示高度。斜线表示暂无数据。"
+        case .spanish: return "El ancho indica el saldo de 5 h y la altura el de 7 días. Sin divisiones, solo se muestra la altura de 7 días. Rayas: sin datos."
+        case .french: return "La largeur indique le solde sur 5 h, la hauteur sur 7 j. Sans colonnes, seule la hauteur sur 7 j est indiquée. Hachures : données indisponibles."
+        case .german: return "Die Breite zeigt den Rest für 5 Std., die Höhe für 7 Tage. Ohne Spalten gilt nur die Höhe für 7 Tage. Schraffur: keine Daten."
+        case .portuguese: return "A largura indica o saldo de 5 h e a altura o de 7 dias. Sem divisões, aparece só a altura de 7 dias. Hachuras: sem dados."
+        case .russian: return "Ширина показывает остаток за 5 ч, высота за 7 дней. Если есть только недельный лимит, показывается высота без делений. Штриховка: нет данных."
+        case .italian: return "La larghezza indica il residuo su 5 ore, l’altezza su 7 giorni. Senza colonne conta solo l’altezza su 7 giorni. Tratteggio: dati non disponibili."
         }
     }
 
     var menuBarLegendQuickTip: String {
         switch currentLanguage {
-        case .english: return "↔ 5h left · ↕ 7d left"
-        case .korean: return "가로(↔) 5h 남음 · 세로(↕) 7d 남음"
-        case .japanese: return "横(↔) 5h 残り · 縦(↕) 7d 残り"
-        case .chinese: return "横向(↔) 剩余 5h · 纵向(↕) 剩余 7d"
-        case .spanish: return "↔ Quedan 5 h · ↕ Quedan 7 d"
-        case .french: return "↔ Reste 5 h · ↕ Reste 7 j"
-        case .german: return "↔ 5 Std. übrig · ↕ 7 Tage übrig"
-        case .portuguese: return "↔ Restam 5 h · ↕ Restam 7 d"
-        case .russian: return "↔ Осталось 5 ч · ↕ Осталось 7 д"
-        case .italian: return "↔ 5 h rimaste · ↕ 7 gg rimasti"
+        case .english: return "Width: 5h · Height: 7d · No columns: 7d only"
+        case .korean: return "가로 5시간 · 높이 7일. 7일만 있으면 높이만 표시해요."
+        case .japanese: return "横は5時間、高さは7日。目盛りなしは7日のみ。"
+        case .chinese: return "横向5小时，高度7天。不分格时仅显示7天。"
+        case .spanish: return "Ancho: 5 h · Altura: 7 días · Sin divisiones: solo 7 días"
+        case .french: return "Largeur : 5 h · Hauteur : 7 j · Sans colonnes : 7 j seuls"
+        case .german: return "Breite: 5 Std. · Höhe: 7 Tage · Ohne Spalten: nur 7 Tage"
+        case .portuguese: return "Largura: 5 h · Altura: 7 dias · Sem divisões: só 7 dias"
+        case .russian: return "Ширина: 5 ч · Высота: 7 дней · Без делений: только 7 дней"
+        case .italian: return "Larghezza: 5 ore · Altezza: 7 giorni · Senza colonne: solo 7 giorni"
         }
     }
 

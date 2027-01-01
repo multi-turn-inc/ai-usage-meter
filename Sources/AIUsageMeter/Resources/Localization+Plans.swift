@@ -261,3 +261,26 @@ extension LocalizationManager {
              "Stessa email in un'altra organizzazione? Sceglila all'accesso.")
     }
 }
+
+// Fallback copy for the non-auth states. Never ask users to sign in for a 429.
+extension LocalizationManager {
+    var signInRequired: String {
+        pick("Sign in again to check usage.", "사용량을 확인하려면 다시 로그인해 주세요.", "再ログインしてください。", "请重新登录。", "Vuelve a iniciar sesión.", "Reconnectez-vous.", "Erneut anmelden.", "Entre novamente.", "Войдите снова.", "Accedi di nuovo.")
+    }
+    var permissionRequired: String {
+        pick("Usage access denied.", "사용량 조회 권한이 없어요.", "使用量へのアクセスが拒否されました。", "无权查看用量。", "Acceso denegado.", "Accès refusé.", "Zugriff verweigert.", "Acesso negado.", "Доступ запрещён.", "Accesso negato.")
+    }
+    var quotaUnavailable: String {
+        pick("Could not check usage", "현재 한도를 확인할 수 없어요", "使用量を取得できません", "无法检查用量", "Uso no disponible", "Utilisation indisponible", "Nutzung nicht verfügbar", "Uso indisponível", "Нет данных", "Utilizzo non disponibile")
+    }
+    func quotaCooldown(_ date: Date) -> String {
+        let t = date.formatted(date: .omitted, time: .standard)
+        return pick("Rate limited · Retry after \(t)", "조회 제한 · \(t) 이후 재시도", "制限中 · \(t)以降", "请求受限 · \(t) 后重试", "Límite · Después de \(t)", "Limite · Après \(t)", "Limit · Nach \(t)", "Limite · Após \(t)", "Лимит · После \(t)", "Limite · Dopo \(t)")
+    }
+    var partialRefresh: String {
+        pick("Partial update", "일부만 갱신됨", "一部のみ更新", "部分已更新", "Actualización parcial", "Mise à jour partielle", "Teilweise aktualisiert", "Atualização parcial", "Частично обновлено", "Aggiornamento parziale")
+    }
+    var lastKnown: String {
+        pick("Last confirmed", "마지막 확인", "前回の確認", "上次确认", "Última consulta", "Dernière vérification", "Letzte Prüfung", "Última consulta", "Последняя проверка", "Ultima verifica")
+    }
+}

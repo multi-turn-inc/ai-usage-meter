@@ -99,53 +99,10 @@ class AnthropicClient: BaseAPIClient, AIServiceAPI {
         if let account {
             return try await fetchUsage(for: account)
         }
-        if var credentials = KeychainManager.shared.getClaudeCodeCredentials(allowInteraction: allowKeychainInteraction) {
-            if credentials.isExpired || credentials.willExpireSoon {
-                print("🔄 Token expired or expiring soon, attempting refresh...")
-                do {
-                    credentials = try await KeychainManager.shared.refreshClaudeCodeToken(allowInteraction: allowKeychainInteraction)
-                    print("✅ Token refreshed automatically")
-                } catch {
-                    print("⚠️ Auto-refresh failed: \(error.localizedDescription)")
-                    // Try with the existing token anyway — some tokens work past their stated expiry
-                    do {
-                        return try await fetchOAuthUsage(accessToken: credentials.accessToken, tier: credentials.rateLimitTier)
-                    } catch {
-                        print("⚠️ Expired token also failed: \(error.localizedDescription)")
-                    }
-                    KeychainManager.shared.clearCredentialsCache()
-                    throw APIError.httpError(
-                        statusCode: 401,
-                        message: "토큰이 만료되었습니다. 터미널에서 'claude'를 실행해주세요."
-                    )
-                }
-            }
-
-            do {
-                return try await fetchOAuthUsage(accessToken: credentials.accessToken, tier: credentials.rateLimitTier)
-            } catch let oauthError as APIError {
-                switch oauthError {
-                case .unauthorized:
-                    print("🔄 OAuth 401 → trying token refresh...")
-                case .httpError(let code, _) where code == 403:
-                    print("🔄 OAuth 403 (scope issue) → trying token refresh...")
-                default:
-                    throw oauthError
-                }
-
-                do {
-                    let refreshed = try await KeychainManager.shared.refreshClaudeCodeToken(allowInteraction: allowKeychainInteraction)
-                    return try await fetchOAuthUsage(accessToken: refreshed.accessToken, tier: refreshed.rateLimitTier)
-                } catch {
-                    print("⚠️ Token refresh failed: \(error.localizedDescription)")
-                }
-
-                KeychainManager.shared.clearCredentialsCache()
-                throw APIError.httpError(
-                    statusCode: 401,
-                    message: "토큰이 만료되었습니다. 터미널에서 'claude'를 실행해주세요."
-                )
-            }
+        // Even on a machine where discovery returned no row, never spend a
+        // rotating login that belongs to the CLI. The CLI owns its renewal.
+        if let credentials = KeychainManager.shared.getClaudeCodeCredentials(allowInteraction: allowKeychainInteraction) {
+            return try await fetchOAuthUsage(accessToken: credentials.accessToken, tier: credentials.rateLimitTier)
         }
 
         if !config.apiKey.isEmpty {
@@ -213,13 +170,16 @@ class AnthropicClient: BaseAPIClient, AIServiceAPI {
                                                               tier: renewed.rateLimitTier)
                         usage.plan = await planIdentity(for: account, credentials: renewed)
                         return usage
+                    } catch APIError.rateLimitExceeded(let until) {
+                        // Login succeeded; only the usage endpoint is throttled.
+                        throw APIError.rateLimitExceeded(resetDate: until)
                     } catch TokenRefreshError.refreshFailed(let status, _) where (400...403).contains(status) {
                         // Refused outright, not throttled: this token is spent.
                         print("⚠️ \(account.label): refresh refused (\(status)) — needs a new sign-in")
                         await DeadLoginRegistry.shared.markDead(refreshToken: credentials.refreshToken)
                     } catch {
                         // Throttled or unreachable — worth trying again later.
-                        print("⚠️ \(account.label): refresh failed: \(error)")
+                        throw error
                     }
                 }
                 throw expired
@@ -271,12 +231,12 @@ class AnthropicClient: BaseAPIClient, AIServiceAPI {
 
     // MARK: - OAuth API
 
-    private func fetchOAuthUsage(accessToken: String, tier: String?, retryCount: Int = 0) async throws -> UsageData {
+    private func fetchOAuthUsage(accessToken: String, tier: String?) async throws -> UsageData {
         guard let url = URL(string: oauthUsageURL) else {
             throw APIError.invalidURL
         }
 
-        let gateKey = account?.id ?? SHA256Fingerprint.of(accessToken)
+        let gateKey = account?.id ?? "claude:default"
         if let until = await ClaudeRateLimitGate.shared.blocked(gateKey) {
             throw APIError.rateLimitExceeded(resetDate: until)
         }
@@ -297,22 +257,11 @@ class AnthropicClient: BaseAPIClient, AIServiceAPI {
 
         guard httpResponse.statusCode == 200 else {
             if httpResponse.statusCode == 429 {
-                // A long lockout is honoured, not retried into.
-                if let wait = parseRetryAfter(from: httpResponse), wait > 60 {
-                    let until = Date().addingTimeInterval(TimeInterval(wait))
-                    await ClaudeRateLimitGate.shared.block(gateKey, until: until)
-                    print("⏳ Rate limited for \(wait)s — not asking again until then")
-                    throw APIError.rateLimitExceeded(resetDate: until)
-                }
-                guard retryCount < 2 else {
-                    throw APIError.rateLimitExceeded(resetDate: nil)
-                }
-                let raw = parseRetryAfter(from: httpResponse) ?? 10
-                let retryAfter = max(5, min(raw, 30))  // minimum 5s, maximum 30s
-                let reason = String(data: data.prefix(200), encoding: .utf8) ?? ""
-                print("⏳ Rate limited (Retry-After \(raw)s), retrying after \(retryAfter)s (attempt \(retryCount + 1)/2): \(reason)")
-                try await Task.sleep(nanoseconds: UInt64(retryAfter) * 1_000_000_000)
-                return try await fetchOAuthUsage(accessToken: accessToken, tier: tier, retryCount: retryCount + 1)
+                // Respect even short Retry-After values. Never block a whole refresh
+                // group or send another burst when no retry time was supplied.
+                let until = Self.retryDate(from: httpResponse)
+                await ClaudeRateLimitGate.shared.block(gateKey, until: until)
+                throw APIError.rateLimitExceeded(resetDate: until)
             }
             if httpResponse.statusCode == 401 {
                 throw APIError.unauthorized
@@ -333,47 +282,21 @@ class AnthropicClient: BaseAPIClient, AIServiceAPI {
                 }
                 throw APIError.unauthorized
             }
-            let message = String(data: data, encoding: .utf8)
-            throw APIError.httpError(statusCode: httpResponse.statusCode, message: message)
+            throw APIError.httpError(statusCode: httpResponse.statusCode, message: nil)
         }
 
-        let decoder = JSONDecoder()
-        let usageResponse = try decoder.decode(OAuthUsageResponse.self, from: data)
-
-        return convertOAuthToUsageData(response: usageResponse, tier: tier)
+        return try Self.decodeUsage(data, tier: tier)
     }
 
-    private func convertOAuthToUsageData(response: OAuthUsageResponse, tier: String?) -> UsageData {
-        let now = Date()
+    /// One normalization path for the panel, menu bar, history and advisor.
+    static func decodeUsage(_ data: Data, tier: String?, now: Date = Date()) throws -> UsageData {
+        let response = try JSONDecoder().decode(OAuthUsageResponse.self, from: data)
+        let windows = Self.windows(from: response, formatter: ISO8601DateFormatter())
+        guard !windows.isEmpty else { throw APIError.invalidResponse }
+        let five = windows.fiveHour
+        let seven = windows.sevenDay
+        let usagePercentage = five?.percent ?? seven?.percent ?? 0
         let calendar = Calendar.current
-
-        // Use 5-hour window as primary, fall back to 7-day
-        let primaryWindow = response.fiveHour ?? response.sevenDay
-        let usagePercentage = primaryWindow?.utilization ?? 0
-
-        let formatter = ISO8601DateFormatter()
-
-        // Parse 5-hour reset date
-        var resetDate: Date? = nil
-        if let resetsAt = response.fiveHour?.resetsAt {
-            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            resetDate = formatter.date(from: resetsAt)
-            if resetDate == nil {
-                formatter.formatOptions = [.withInternetDateTime]
-                resetDate = formatter.date(from: resetsAt)
-            }
-        }
-
-        // Parse 7-day reset date
-        var sevenDayResetDate: Date? = nil
-        if let resetsAt = response.sevenDay?.resetsAt {
-            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            sevenDayResetDate = formatter.date(from: resetsAt)
-            if sevenDayResetDate == nil {
-                formatter.formatOptions = [.withInternetDateTime]
-                sevenDayResetDate = formatter.date(from: resetsAt)
-            }
-        }
 
         // Calculate period
         let startOfMonth = calendar.date(from: calendar.dateComponents([.year, .month], from: now))!
@@ -417,16 +340,16 @@ class AnthropicClient: BaseAPIClient, AIServiceAPI {
             outputTokens: nil,
             periodStart: startOfMonth,
             periodEnd: endOfMonth,
-            resetDate: resetDate ?? endOfMonth,
-            sevenDayResetDate: sevenDayResetDate,
+            resetDate: five?.resetsAt,
+            sevenDayResetDate: seven?.resetsAt,
             currentCost: currentCost,
             projectedCost: nil,
             currency: "USD",
             tier: tierName,
             lastUpdated: now,
-            fiveHourUsage: response.fiveHour?.utilization,
-            sevenDayUsage: response.sevenDay?.utilization,
-            windows: Self.windows(from: response, formatter: formatter)
+            fiveHourUsage: five?.percent,
+            sevenDayUsage: seven?.percent,
+            windows: windows
         )
     }
 
@@ -446,16 +369,17 @@ class AnthropicClient: BaseAPIClient, AIServiceAPI {
         let session: Double = 5 * 3600
         let week: Double = 7 * 86_400
 
-        if let limits = response.limits, !limits.isEmpty {
-            return limits.compactMap { entry in
-                guard let percent = entry.percent else { return nil }
+        var windows: [UsageWindow] = []
+        if let limits = response.limits {
+            windows = limits.compactMap { entry -> UsageWindow? in
+                guard let percent = entry.percent, (0...100).contains(percent) else { return nil }
                 let label: String
                 let role: UsageWindow.Role
                 switch entry.kind {
-                case "session":
+                case "session" where entry.scope?.model == nil:
                     label = "5h"
                     role = .session
-                case "weekly_all":
+                case "weekly_all" where entry.scope?.model == nil:
                     label = "7d"
                     role = .weekly
                 default:
@@ -478,34 +402,38 @@ class AnthropicClient: BaseAPIClient, AIServiceAPI {
             }
         }
 
-        var fallback: [UsageWindow] = []
-        if let five = response.fiveHour?.utilization {
-            fallback.append(UsageWindow(label: "5h", percent: five,
+        // The provider sometimes supplies only *some* windows in the new list.
+        // Keep legacy values only for missing, unscoped windows.
+        if windows.fiveHour == nil, let five = response.fiveHour?.utilization, (0...100).contains(five) {
+            windows.insert(UsageWindow(label: "5h", percent: five,
                                         resetsAt: parseDate(response.fiveHour?.resetsAt),
                                         isCritical: five >= 100,
-                                        role: .session, windowSeconds: session))
+                                        role: .session, windowSeconds: session), at: 0)
         }
-        if let seven = response.sevenDay?.utilization {
-            fallback.append(UsageWindow(label: "7d", percent: seven,
+        if windows.sevenDay == nil, let seven = response.sevenDay?.utilization, (0...100).contains(seven) {
+            windows.append(UsageWindow(label: "7d", percent: seven,
                                         resetsAt: parseDate(response.sevenDay?.resetsAt),
                                         isCritical: seven >= 100,
                                         role: .weekly, windowSeconds: week))
         }
-        return fallback
+        return windows
     }
 
     // MARK: - Local Tracking (Fallback)
 
-    private func parseRetryAfter(from response: HTTPURLResponse) -> Int? {
-        if let retryAfter = response.value(forHTTPHeaderField: "Retry-After"),
-           let seconds = Int(retryAfter) {
-            return seconds
+    static func retryDate(from response: HTTPURLResponse, now: Date = Date()) -> Date {
+        let earliest = now.addingTimeInterval(60)
+        guard let raw = response.value(forHTTPHeaderField: "Retry-After")?.trimmingCharacters(in: .whitespaces) else {
+            return now.addingTimeInterval(300)
         }
-        if let retryAfter = response.value(forHTTPHeaderField: "retry-after"),
-           let seconds = Int(retryAfter) {
-            return seconds
+        if let seconds = Double(raw), seconds.isFinite, seconds >= 0 {
+            return max(earliest, now.addingTimeInterval(seconds))
         }
-        return nil
+        let date = DateFormatter()
+        date.locale = Locale(identifier: "en_US_POSIX")
+        date.timeZone = TimeZone(secondsFromGMT: 0)
+        date.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+        return max(earliest, date.date(from: raw) ?? now.addingTimeInterval(300))
     }
 
     private func getLocalUsage() -> (input: Int, output: Int, limit: Int) {

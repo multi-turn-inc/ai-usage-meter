@@ -46,9 +46,17 @@ final class CLILoginLauncher {
                                                 forcedWorkspace: forcedWorkspace)
 
         var environment = ProcessInfo.processInfo.environment
-        // Point the CLI at *this* account's home so a multi-account machine
-        // re-authenticates the row the user clicked, not the default login.
-        if let configDir = account?.configDir {
+        if service == .claude, account?.isDefault ?? true {
+            // The default login has to land where the user's own CLI reads it.
+            // Claude Code scopes its Keychain item by config dir whenever
+            // CLAUDE_CONFIG_DIR is set, even to ~/.claude, so pointing the login
+            // there put it in an item that a CLI run without the variable never
+            // reads or renews, and the row died again about eight hours later.
+            environment.removeValue(forKey: "CLAUDE_CONFIG_DIR")
+            environment.removeValue(forKey: "CLAUDE_SECURESTORAGE_CONFIG_DIR")
+        } else if let configDir = account?.configDir {
+            // Point the CLI at *this* account's home so a multi-account machine
+            // re-authenticates the row the user clicked, not the default login.
             switch service {
             case .claude: environment["CLAUDE_CONFIG_DIR"] = configDir
             case .codex: environment["CODEX_HOME"] = configDir
@@ -65,11 +73,14 @@ final class CLILoginLauncher {
         // closing it tears the server down before the browser comes back.
         let stdin = Pipe()
         process.standardInput = stdin
-        process.standardOutput = Pipe()
-        process.standardError = Pipe()
+        // An unread pipe can fill and prevent the CLI from ever exiting.
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
 
-        process.terminationHandler = { [weak self] _ in
+        process.terminationHandler = { [weak self] child in
+            let completed = child.terminationReason == .exit && child.terminationStatus == 0
             Task { @MainActor in
+                guard self?.processes[key] === child else { return }
                 self?.inFlight.remove(key)
                 self?.processes[key] = nil
                 // The CLI just rewrote this account's credentials. Pick them up
@@ -77,7 +88,8 @@ final class CLILoginLauncher {
                 // context — only discarding our copy would leave the account with
                 // nothing readable, so a completed login would show up as an
                 // authentication failure.
-                if let account { AccountCredentialStore.shared.reimport(account) }
+                if completed, let account { AccountCredentialStore.shared.reimport(account) }
+                if !completed { self?.lastError = L.signInRequired }
                 onFinished()
             }
         }
