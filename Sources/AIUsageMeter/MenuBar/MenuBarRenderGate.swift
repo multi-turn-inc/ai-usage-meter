@@ -23,6 +23,8 @@ struct IconSnapshot: Equatable {
         let usagePercentage: Double
         let fiveHourUsage: Double?
         let sevenDayUsage: Double?
+        let showsMeter: Bool
+        let isQuotaExhausted: Bool
         let isConsuming: Bool
         let beat: Double
     }
@@ -43,6 +45,8 @@ struct IconSnapshot: Equatable {
                     usagePercentage: $0.usagePercentage,
                     fiveHourUsage: $0.fiveHourUsage,
                     sevenDayUsage: $0.sevenDayUsage,
+                    showsMeter: $0.showsMeter,
+                    isQuotaExhausted: $0.isQuotaExhausted,
                     isConsuming: $0.isConsuming,
                     beat: MenuBarIconRenderer.beat(for: $0, at: date)
                 )

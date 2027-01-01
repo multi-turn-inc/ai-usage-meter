@@ -53,18 +53,25 @@ struct UsageWindow: Codable, Equatable, Identifiable {
     }
 }
 
+// A provider can return a weekly window first, or a single model-specific cap.
+// Never infer the fixed history slots from a window's position or display name.
+extension Array where Element == UsageWindow {
+    var fiveHour: UsageWindow? { first { $0.role == .session && $0.windowSeconds == 18_000 } }
+    var sevenDay: UsageWindow? { first { $0.role == .weekly && $0.windowSeconds == 604_800 } }
+}
+
 struct UsageData: Codable, Equatable {
-    let tokensUsed: Int64
+    var tokensUsed: Int64
     let tokensLimit: Int64
-    let inputTokens: Int64?
-    let outputTokens: Int64?
+    var inputTokens: Int64?
+    var outputTokens: Int64?
 
     let periodStart: Date
     let periodEnd: Date
     let resetDate: Date?          // 5-hour reset
     let sevenDayResetDate: Date?  // 7-day reset
 
-    let currentCost: Decimal?
+    var currentCost: Decimal?
     let projectedCost: Decimal?
     let currency: String
 
@@ -93,11 +100,15 @@ struct UsageData: Codable, Equatable {
     /// show workspaces that have no login of their own yet.
     var workspaces: [ChatGPTWorkspace] = []
 
+    /// When a local observation substitutes for an unavailable network result,
+    /// keep its *original* timestamp and never treat a re-read as a new sample.
+    var localObservationAt: Date? = nil
+    /// Only the live CLI default can receive statistics from local rollouts.
+    var awaitsLocalStats: Bool? = nil
+
     var usagePercentage: Double {
-        // Use 5-hour usage if available (Claude), otherwise calculate from tokens
-        if let fiveHour = fiveHourUsage {
-            return fiveHour
-        }
+        if let measured = fiveHourUsage ?? sevenDayUsage { return measured }
+        if !windows.isEmpty { return windows.filter { $0.role != .model }.map { $0.percent }.max() ?? 0 }
         guard tokensLimit > 0 else { return 0 }
         return (Double(tokensUsed) / Double(tokensLimit)) * 100
     }

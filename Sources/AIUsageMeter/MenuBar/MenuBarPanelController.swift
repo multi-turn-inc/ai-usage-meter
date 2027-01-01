@@ -40,6 +40,7 @@ final class MenuBarPanelController: NSObject, NSWindowDelegate {
         statusItem.button?.image = NSImage()
         statusItem.button?.setAccessibilityTitle(title)
         updateStatusItemImageIfNeeded(force: true)
+        updateStatusHelp()
 
         localEventMonitor = LocalEventMonitor(mask: [.leftMouseDown]) { [weak self] event in
             guard let self else { return event }
@@ -106,6 +107,9 @@ final class MenuBarPanelController: NSObject, NSWindowDelegate {
             _ = themeManager.current.menuBar
             for service in appState.services {
                 _ = service.config.isEnabled
+                _ = service.showsMeter
+                _ = service.isQuotaExhausted
+                _ = service.failure
                 _ = service.usagePercentage
                 _ = service.fiveHourUsage
                 _ = service.sevenDayUsage
@@ -122,6 +126,7 @@ final class MenuBarPanelController: NSObject, NSWindowDelegate {
     /// snapshot to avoid redundant icon renders.
     private func onObservedStateChanged() {
         updateStatusItemImageIfNeeded()
+        updateStatusHelp()
         syncAnimationTimer()
 
         startIconObservationLoop()
@@ -129,20 +134,41 @@ final class MenuBarPanelController: NSObject, NSWindowDelegate {
 
     private func updateStatusItemImageIfNeeded(force: Bool = false) {
         let now = Date()
-        guard renderGate.shouldRender(appState: appState, themeManager: themeManager,
-                                      at: now, force: force) else { return }
-        let image = MenuBarIconRenderer.render(appState: appState, themeManager: themeManager,
-                                               animationDate: now)
-        statusItem.button?.image = image
-        statusItem.button?.title = ""
-        statusItem.button?.imagePosition = .imageOnly
+        if renderGate.shouldRender(appState: appState, themeManager: themeManager,
+                                   at: now, force: force) {
+            let image = MenuBarIconRenderer.render(appState: appState, themeManager: themeManager,
+                                                   animationDate: now)
+            statusItem.button?.image = image
+            statusItem.button?.title = ""
+            statusItem.button?.imagePosition = .imageOnly
+        }
+    }
+
+    private func updateStatusHelp() {
+        // Keep the image glanceable; exact percentages are available on hover.
+        let detail = ServiceType.allCases.compactMap { service -> String? in
+            guard let row = appState.menuBarRepresentative(for: service) else { return nil }
+            if row.isQuotaExhausted { return service.rawValue + ": " + L.out }
+            guard row.showsMeter else { return service.rawValue + ": " + (row.lastError ?? L.quotaUnavailable) }
+            let numbers = [(row.fiveHourUsage, L.menuBarLegendHorizontal),
+                           (row.sevenDayUsage, L.menuBarLegendVertical)].compactMap { used, label -> String? in
+                guard let used, used.isFinite, (0...100).contains(used) else { return nil }
+                return "\(label) \(Int((100 - used).rounded()))%"
+            }
+            return service.rawValue + ": " + numbers.joined(separator: " · ")
+        }.joined(separator: "\n")
+        if statusItem.button?.toolTip != detail {
+            statusItem.button?.toolTip = detail
+            statusItem.button?.setAccessibilityValue(detail)
+        }
     }
 
     /// Runs the pulse only while some cell's agent is consuming. Ticks go
     /// through the render gate, so frames between beats cost nothing.
     private func syncAnimationTimer() {
         let consuming = ServiceType.allCases.contains {
-            appState.menuBarRepresentative(for: $0)?.isConsuming == true
+            guard let row = appState.menuBarRepresentative(for: $0) else { return false }
+            return row.isConsuming && row.showsMeter
         }
         if consuming, animationTimer == nil {
             let timer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in

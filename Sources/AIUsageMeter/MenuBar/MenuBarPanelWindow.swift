@@ -39,6 +39,9 @@ final class MenuBarPanelWindow<Content: View>: NSPanel {
         if #available(macOS 13.0, *) {
             view.sizingOptions = []
         }
+        // This full-size panel draws its own header. Do not count the hidden
+        // AppKit title bar a second time when SwiftUI sizes the scroll viewport.
+        view.safeAreaRegions = []
         view.isVerticalContentSizeConstraintActive = false
         view.isHorizontalContentSizeConstraintActive = false
         view.translatesAutoresizingMaskIntoConstraints = false

@@ -5,10 +5,13 @@ struct UsageBar: View {
     let percentage: Double
     let resetText: String?
     let color: Color
+    let compact: Bool
 
     @State private var animatedPercentage: Double
 
-    init(label: String, percentage: Double, resetText: String?, color: Color) {
+    init(label: String, percentage: Double, resetText: String?, color: Color,
+         compact: Bool = false) {
+        self.compact = compact
         self.label = label
         self.percentage = percentage
         self.resetText = resetText
@@ -20,14 +23,17 @@ struct UsageBar: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack {
+            HStack(spacing: compact ? 2 : nil) {
                 Text(label)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.system(size: compact ? 11 : 12, weight: .medium))
                     .foregroundStyle(.tertiary)
-                Spacer()
+                    .lineLimit(compact ? 1 : nil)
+                    .minimumScaleFactor(compact ? 0.88 : 1)
+                Spacer(minLength: compact ? 0 : nil)
                 Text("\(Int(animatedPercentage))%")
                     .font(.system(size: 14, weight: .bold, design: .rounded))
                     .contentTransition(.numericText())
+                    .fixedSize(horizontal: compact, vertical: false)
             }
 
             GeometryReader { geo in
