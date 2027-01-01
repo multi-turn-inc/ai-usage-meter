@@ -1,40 +1,51 @@
 {
-  "fill" : {
-    "automatic-gradient" : "extended-srgb:0.00000,0.53333,1.00000,1.00000"
+  "fill": {
+    "automatic-gradient": "extended-srgb:0.08000,0.08000,0.10000,1.00000"
   },
-  "groups" : [
+  "groups": [
     {
-      "layers" : [
+      "name": "Graphite",
+      "layers": [
         {
-          "blend-mode" : "overlay",
-          "fill" : "automatic",
-          "glass" : true,
-          "image-name" : "hf_20260209_075550_0a486478-2795-4d44-bba4-47c4388e5ba9.png",
-          "name" : "hf_20260209_075550_0a486478-2795-4d44-bba4-47c4388e5ba9",
-          "opacity" : 0.93,
-          "position" : {
-            "scale" : 1,
-            "translation-in-points" : [
-              0,
-              76
-            ]
-          }
+          "fill": "automatic",
+          "glass": false,
+          "image-name": "Graphite.svg",
+          "name": "Graphite"
         }
       ],
-      "shadow" : {
-        "kind" : "neutral",
-        "opacity" : 0.5
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0
       },
-      "translucency" : {
-        "enabled" : true,
-        "value" : 0.5
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      }
+    },
+    {
+      "name": "Ember",
+      "layers": [
+        {
+          "fill": "automatic",
+          "glass": false,
+          "image-name": "Ember.svg",
+          "name": "Ember"
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.28
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
       }
     }
   ],
-  "supported-platforms" : {
-    "circles" : [
+  "supported-platforms": {
+    "circles": [
       "watchOS"
     ],
-    "squares" : "shared"
+    "squares": "shared"
   }
 }

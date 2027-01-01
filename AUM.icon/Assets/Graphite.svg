@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="base" x1="150" y1="0" x2="802" y2="1030" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#32333c"/>
+      <stop offset="33.3%" stop-color="#202027"/>
+      <stop offset="66.7%" stop-color="#131317"/>
+      <stop offset="100%" stop-color="#0d0c10"/>
+    </linearGradient>
+    <radialGradient id="sky" cx="240" cy="-100" r="870" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#bbc3df" stop-opacity="0.185"/>
+      <stop offset="84%" stop-color="#b7badc" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="emberGlow" cx="535" cy="699" r="503" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ff5d11" stop-opacity="0.31"/>
+      <stop offset="46%" stop-color="#ff5218" stop-opacity="0.135"/>
+      <stop offset="89%" stop-color="#fe4b1b" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <path d="M0 0H1024V1024H0Z" fill="url(#base)"/>
+  <path d="M0 0H1024V1024H0Z" fill="url(#sky)"/>
+  <path d="M0 0H1024V1024H0Z" fill="url(#emberGlow)"/>
+</svg>

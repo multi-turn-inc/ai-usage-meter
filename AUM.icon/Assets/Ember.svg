@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="ember1" x1="265" y1="451" x2="252" y2="777" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffeba6"/>
+      <stop offset="33.3%" stop-color="#ffcb5b"/>
+      <stop offset="66.7%" stop-color="#ff9326"/>
+      <stop offset="100%" stop-color="#ff6020"/>
+    </linearGradient>
+    <linearGradient id="ember2" x1="402" y1="262" x2="396" y2="866" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fff4b9"/>
+      <stop offset="33.3%" stop-color="#ffcd59"/>
+      <stop offset="66.7%" stop-color="#ff9621"/>
+      <stop offset="100%" stop-color="#ff501a"/>
+    </linearGradient>
+    <linearGradient id="ember3" x1="605" y1="182" x2="529" y2="860" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffdf92"/>
+      <stop offset="33.3%" stop-color="#ffad3c"/>
+      <stop offset="66.7%" stop-color="#ff6822"/>
+      <stop offset="100%" stop-color="#fb371b"/>
+    </linearGradient>
+    <linearGradient id="ember4" x1="805" y1="397" x2="686" y2="771" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffaf53"/>
+      <stop offset="33.3%" stop-color="#ff7824"/>
+      <stop offset="66.7%" stop-color="#ff491c"/>
+      <stop offset="100%" stop-color="#ed2927"/>
+    </linearGradient>
+  </defs>
+  <path id="bar-1" d="M143.53 574.4 C156.91 518.24 212.53 472.48 258.05 429.84 L308.47 384.08 Q340.12 356 331.95 390.32 L252.42 724.16 Q244.74 756.4 224.48 736.64 C165.11 684.64 129.91 631.6 143.53 574.4 Z" fill="url(#ember1)"/>
+  <path id="bar-2" d="M372.45 429.84 C384.59 378.88 401.39 347.68 441.01 312.32 L531.8 228.08 Q564.98 197.92 556.31 234.32 L421.03 802.16 Q414.34 830.24 388.54 825.04 C353.88 817.76 328.28 807.36 302.08 790.72 Q288.71 781.36 294.41 757.44 Z" fill="url(#ember2)"/>
+  <path id="bar-3" d="M620.31 170.88 Q628.48 136.56 650.57 157.36 L701.87 208.32 C734.5 241.6 742.47 278 727.6 340.4 L629.24 753.28 Q623.29 778.24 602.1 788.64 C561.48 806.32 526.27 818.8 488.14 826.08 Q463.22 830.24 469.67 803.2 Z" fill="url(#ember3)"/>
+  <path id="bar-4" d="M764.64 394.48 Q772.32 362.24 789.8 389.28 L826.04 442.32 C902.19 550.48 858.2 656.56 708.38 739.76 Q678.42 756.4 685.85 725.2 Z" fill="url(#ember4)"/>
+</svg>
